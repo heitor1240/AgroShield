@@ -168,11 +168,11 @@ npm --prefix backend install
 No arquivo `backend/.env` (e `.env` na raiz):
 ```env
 PORT=3000
-FARMER_DEFAULT_PHONE=+5544999874707
+FARMER_DEFAULT_PHONE=+5500000000000
 SIMPLE_SMS_GATEWAY_URL=http://172.17.167.104:8080/send-sms
 TWILIO_ACCOUNT_SID=seu_sid_opcional
 TWILIO_AUTH_TOKEN=seu_token_opcional
-TWILIO_PHONE_NUMBER=+17372508034
+TWILIO_PHONE_NUMBER=+10000000000
 ```
 *(O sistema funciona 100% mesmo sem chaves externas graças ao motor determinístico da EMBRAPA e à persistência com fallback automático em memória).*
 
