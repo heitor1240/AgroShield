@@ -1,5 +1,5 @@
 import { createFileRoute, ClientOnly } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
   ArrowRight,
   Check,
@@ -16,6 +16,7 @@ import {
   Sprout,
   Trash2,
   Undo2,
+  Upload,
   Wheat,
   X,
 } from "lucide-react";
@@ -31,6 +32,13 @@ import {
   type Crop,
 } from "@/lib/field";
 import { type FieldMapLayer } from "@/lib/field-layers";
+import { parseFieldGeoContent } from "@/lib/field-import";
+import {
+  loadSavedFields,
+  saveFieldPreset,
+  deleteSavedField,
+  type SavedField,
+} from "@/lib/saved-fields";
 import {
   analyzeField,
   type ClimateScenario,
@@ -107,9 +115,44 @@ function Index() {
   const [mobileExpanded, setMobileExpanded] = useState(false);
   const [layoutVersion, setLayoutVersion] = useState(0);
   const [activeMapLayer, setActiveMapLayer] = useState<FieldMapLayer>("alert");
+  const [savedFields, setSavedFields] = useState<SavedField[]>([]);
+  const [fieldNameDraft, setFieldNameDraft] = useState("");
+  const [importError, setImportError] = useState("");
   const sidebarRef = useRef<HTMLElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const runId = useRef(0);
   const field = calculateField(points);
+
+  useEffect(() => {
+    setSavedFields(loadSavedFields());
+  }, []);
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const importedPoints = parseFieldGeoContent(text, file.name);
+      const calc = calculateField(importedPoints);
+      if (!calc) {
+        throw new Error("Não foi possível calcular a área do polígono importado.");
+      }
+      setPoints(importedPoints);
+      setDrawing(false);
+      setStep(1);
+      setMobileExpanded(false);
+      setCenter([calc.centroid.lat, calc.centroid.lng]);
+      setImportError("");
+    } catch (error) {
+      setImportError(
+        error instanceof Error
+          ? error.message
+          : "Não foi possível importar o arquivo. Use um KML ou GeoJSON válido.",
+      );
+    } finally {
+      event.target.value = "";
+    }
+  };
   const connectionState =
     step === 3 && result?.source === "api"
       ? "live"
@@ -248,6 +291,13 @@ function Index() {
       </div>
       {step === 1 && (
         <div className="map-toolbar" role="toolbar" aria-label="Ferramentas do mapa">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".kml,.geojson,.json"
+            hidden
+            onChange={handleImportFile}
+          />
           <Button
             type="button"
             variant={drawing ? "default" : "outline"}
@@ -316,12 +366,22 @@ function Index() {
             type="button"
             variant="outline"
             size="sm"
+            aria-label="Importar talhão em KML ou GeoJSON"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload /> Importar KML
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
             aria-label="Usar talhão exemplo em Campo Mourão"
             onClick={() => {
               setStep(1);
               setPoints(EXAMPLE_FIELD);
               setDrawing(false);
               setMobileExpanded(false);
+              setImportError("");
               const exField = calculateField(EXAMPLE_FIELD);
               setCenter(
                 exField ? [exField.centroid.lat, exField.centroid.lng] : INITIAL_CENTER,
@@ -330,6 +390,18 @@ function Index() {
           >
             Usar Talhão Exemplo
           </Button>
+        </div>
+      )}
+      {step === 1 && importError && (
+        <div className="import-error-banner" role="alert">
+          <span>{importError}</span>
+          <button
+            type="button"
+            aria-label="Fechar aviso de importação"
+            onClick={() => setImportError("")}
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
 
@@ -423,6 +495,74 @@ function Index() {
                     {field ? formatNumber(field.areaHectares) : "—"} <small>ha</small>
                   </span>
                 </div>
+
+                {((points.length >= 3 && field) || savedFields.length > 0) && (
+                  <div className="saved-fields-box" aria-label="Talhões salvos">
+                    {points.length >= 3 && field && (
+                      <form
+                        className="saved-fields-row"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const next = saveFieldPreset({
+                            name: fieldNameDraft,
+                            points,
+                            areaHectares: field.areaHectares,
+                            crop,
+                          });
+                          setSavedFields(next);
+                          setFieldNameDraft("");
+                        }}
+                      >
+                        <input
+                          type="text"
+                          value={fieldNameDraft}
+                          onChange={(event) => setFieldNameDraft(event.target.value)}
+                          placeholder="Nome do talhão (ex: Sede 50ha)"
+                          aria-label="Nome do talhão para salvar"
+                          maxLength={48}
+                        />
+                        <Button type="submit" variant="outline" size="sm">
+                          Salvar área
+                        </Button>
+                      </form>
+                    )}
+                    {savedFields.length > 0 && (
+                      <div className="saved-fields-list">
+                        {savedFields.map((item) => (
+                          <div key={item.id} className="saved-field-chip">
+                            <button
+                              type="button"
+                              className="saved-field-load"
+                              onClick={() => {
+                                setPoints(item.points);
+                                setCrop(item.crop);
+                                const calc = calculateField(item.points);
+                                setCenter(
+                                  calc ? [calc.centroid.lat, calc.centroid.lng] : INITIAL_CENTER,
+                                );
+                                setDrawing(false);
+                                setImportError("");
+                              }}
+                            >
+                              <span className="saved-field-name">{item.name}</span>
+                              <span className="saved-field-meta">
+                                · {formatNumber(item.areaHectares)} ha
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="saved-field-delete"
+                              aria-label={`Remover talhão salvo ${item.name}`}
+                              onClick={() => setSavedFields(deleteSavedField(item.id))}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="form-label">
                   Cultura atual <span>Selecione uma opção</span>
