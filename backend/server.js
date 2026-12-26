@@ -247,6 +247,57 @@ const SIGLAS_MESES_NASA = [
 // Cache em memória das leituras da NASA POWER + Open-Meteo por coordenada (evita delay a cada clique)
 const cacheNasaPorCoordenada = new Map();
 const cacheDiagnosticoIa = new Map();
+const CACHE_NASA_TTL_MS = 15 * 60 * 1000;
+const CACHE_IA_TTL_MS = 10 * 60 * 1000;
+
+function calcularJanelaHorariaHoje(hourly) {
+  const hTimes = Array.isArray(hourly?.time) ? hourly.time : [];
+  const hWind = Array.isArray(hourly?.wind_speed_10m) ? hourly.wind_speed_10m : [];
+  const hPrec = Array.isArray(hourly?.precipitation) ? hourly.precipitation : [];
+  if (hTimes.length < 48 || hWind.length < 48) return null;
+
+  const horasSeguras = [];
+  for (let idx = 24; idx < 48; idx++) {
+    const v10 = hWind[idx];
+    const chuvaH = hPrec[idx];
+    const v2m = typeof v10 === 'number' && Number.isFinite(v10) ? v10 * 0.748 : 99;
+    const chuvaSegura = typeof chuvaH === 'number' && Number.isFinite(chuvaH) && chuvaH < 0.3;
+    if (v2m <= 10 && chuvaSegura) {
+      const hh = String(hTimes[idx]).slice(11, 13);
+      horasSeguras.push({ idx, hh, v2m: Number(v2m.toFixed(1)) });
+    }
+  }
+
+  if (horasSeguras.length === 0) {
+    return {
+      melhorJanela: 'Sem janela hoje',
+      horasSeguras: 0,
+      resumo: 'Nenhuma hora sem deriva/chuva nas próximas 24h',
+    };
+  }
+
+  const grupos = [];
+  for (const h of horasSeguras) {
+    const ultimo = grupos[grupos.length - 1];
+    if (ultimo && h.idx === ultimo.lastIdx + 1) {
+      ultimo.end = h.hh;
+      ultimo.lastIdx = h.idx;
+    } else {
+      grupos.push({ start: h.hh, end: h.hh, lastIdx: h.idx });
+    }
+  }
+
+  const intervalosTexto = grupos
+    .map((g) => (g.start === g.end ? `${g.start}h` : `${g.start}h–${g.end}h`))
+    .join(', ');
+  const ventoMax = Math.max(...horasSeguras.map((h) => h.v2m));
+
+  return {
+    melhorJanela: intervalosTexto,
+    horasSeguras: horasSeguras.length,
+    resumo: `${horasSeguras.length}h seguras (${intervalosTexto}, vento máx. ${ventoMax} km/h)`,
+  };
+}
 
 /**
  * Fonte auxiliar em tempo real (0h de atraso + próximas 24h) via Open-Meteo (gratuita, global, sem chave).
@@ -399,37 +450,7 @@ async function buscarOpenMeteoTempoReal(lat, lng) {
     }
 
     // Janela horária nas próximas 24h (índice 24..47 por causa de past_days=1)
-    let janelaHorariaHoje = null;
-    const hTimes = Array.isArray(hourly.time) ? hourly.time : [];
-    const hWind = Array.isArray(hourly.wind_speed_10m) ? hourly.wind_speed_10m : [];
-    const hPrec = Array.isArray(hourly.precipitation) ? hourly.precipitation : [];
-    if (hTimes.length >= 48 && hWind.length >= 48) {
-      const horasSeguras = [];
-      for (let idx = 24; idx < 48; idx++) {
-        const v2m = typeof hWind[idx] === 'number' ? hWind[idx] * 0.748 : 99;
-        const pMm = typeof hPrec[idx] === 'number' ? hPrec[idx] : 0;
-        if (v2m <= 10 && pMm <= 0.2) {
-          const hh = String(hTimes[idx]).slice(11, 13);
-          horasSeguras.push({ hh, v2m: Number(v2m.toFixed(1)) });
-        }
-      }
-      if (horasSeguras.length > 0) {
-        const inicio = horasSeguras[0].hh;
-        const fim = horasSeguras[horasSeguras.length - 1].hh;
-        const ventoMax = Math.max(...horasSeguras.map((h) => h.v2m));
-        janelaHorariaHoje = {
-          melhorJanela: `${inicio}h–${fim}h`,
-          horasSeguras: horasSeguras.length,
-          resumo: `${horasSeguras.length}h seguras (${inicio}h–${fim}h, vento máx. ${ventoMax} km/h)`,
-        };
-      } else {
-        janelaHorariaHoje = {
-          melhorJanela: 'Sem janela hoje',
-          horasSeguras: 0,
-          resumo: 'Nenhuma hora sem deriva/chuva nas próximas 24h',
-        };
-      }
-    }
+    const janelaHorariaHoje = calcularJanelaHorariaHoje(hourly);
 
     const forecastPorData = {};
     const timesDaily = Array.isArray(daily.time) ? daily.time : [];
@@ -725,8 +746,12 @@ function calcularTendenciaMarkov(paramDaily) {
 
 async function buscarDadosNasaParaFrontEnd(lat, lng) {
   const chaveCoord = `${Number(lat).toFixed(2)}_${Number(lng).toFixed(2)}`;
-  if (cacheNasaPorCoordenada.has(chaveCoord)) {
-    return cacheNasaPorCoordenada.get(chaveCoord);
+  const cachedNasa = cacheNasaPorCoordenada.get(chaveCoord);
+  if (cachedNasa && Date.now() - cachedNasa.ts < CACHE_NASA_TTL_MS) {
+    return cachedNasa.data;
+  }
+  if (cachedNasa) {
+    cacheNasaPorCoordenada.delete(chaveCoord);
   }
 
   try {
@@ -855,6 +880,7 @@ async function buscarDadosNasaParaFrontEnd(lat, lng) {
       rainHeatmapGrid: Array.isArray(rainHeatmapGrid) ? rainHeatmapGrid : [],
       soilGrids: soilGrids || null,
       forecastPorData: openMeteo?.forecastPorData || {},
+      janelaHorariaHoje: openMeteo?.janelaHorariaHoje ?? null,
       windSpeed2m,
       minPhysicalRisk,
       markov,
@@ -865,7 +891,7 @@ async function buscarDadosNasaParaFrontEnd(lat, lng) {
         ? 'NASA POWER + SMAP (GWETROOT) + Open-Meteo'
         : 'NASA POWER + SMAP (GWETROOT)',
     };
-    cacheNasaPorCoordenada.set(chaveCoord, resultadoNasa);
+    cacheNasaPorCoordenada.set(chaveCoord, { data: resultadoNasa, ts: Date.now() });
     return resultadoNasa;
   } catch (err) {
     console.warn(`⚠️ [FALLBACK NASA]: ${err.message}`);
@@ -1468,10 +1494,25 @@ function auditarEFormatarParaFrontEnd(iaJsonBruto, fieldReq, nasaMetrics) {
 }
 
 async function gerarAnaliseComClaude(fieldReq, nasaMetrics) {
-  const chaveCache = `${fieldReq.centroid.lat.toFixed(2)}_${fieldReq.centroid.lng.toFixed(2)}_${fieldReq.crop}_${fieldReq.currentRotation}_${nasaMetrics.predictedRain}_${nasaMetrics.windSpeed2m}`;
-  if (cacheDiagnosticoIa.has(chaveCache)) {
+  const chaveCache = [
+    fieldReq.centroid.lat.toFixed(2),
+    fieldReq.centroid.lng.toFixed(2),
+    fieldReq.crop,
+    fieldReq.currentRotation,
+    fieldReq.plannedOperation || '',
+    fieldReq.plannedDate || '',
+    nasaMetrics.predictedRain,
+    nasaMetrics.windSpeed2m,
+    nasaMetrics.soilMoisture,
+    nasaMetrics.rootZoneMoisture ?? '',
+  ].join('_');
+  const cachedIa = cacheDiagnosticoIa.get(chaveCache);
+  if (cachedIa && Date.now() - cachedIa.ts < CACHE_IA_TTL_MS) {
     console.log('⚡ [CACHE IA HIT] Retornando diagnóstico validado instantaneamente.');
-    return cacheDiagnosticoIa.get(chaveCache);
+    return cachedIa.data;
+  }
+  if (cachedIa) {
+    cacheDiagnosticoIa.delete(chaveCache);
   }
 
   try {
@@ -1628,7 +1669,7 @@ Crie o JSON de alerta cruzando os DADOS DE SATÉLITE com as regras estritas do M
 
     // Passa pela Trava 2 (Auditoria determinística e garantia de contrato do Front-end)
     const respostaAuditada = auditarEFormatarParaFrontEnd(parsed, fieldReq, nasaMetrics);
-    cacheDiagnosticoIa.set(chaveCache, respostaAuditada);
+    cacheDiagnosticoIa.set(chaveCache, { data: respostaAuditada, ts: Date.now() });
     return respostaAuditada;
   } catch (err) {
     console.warn(`⚠️ [FALLBACK DETERMINÍSTICO RÁPIDO ATIVADO]: ${err.message}`);
@@ -1718,14 +1759,20 @@ async function buscarAlertaOficialInmet(lat, lng, ufRegiao) {
  * 2. Piso físico determinístico 'red' OU consenso duplo (INMET Perigo/Grande Perigo + risco físico >= yellow).
  */
 function avaliarCertezaAlertaSms(nasaMetrics, regiao, alertaOficialInmet = null, opcoes = {}) {
+  if (opcoes.isSimulated) {
+    return {
+      autorizado: false,
+      motivo: 'SMS bloqueado: simulação de risco não dispara alerta operacional para gateway real.',
+    };
+  }
+
   const lim = regiao?.limites || { chuvaRedMm: 45, ventoRedKmh: 20, umidadeRedPct: 80 };
   const ventoKmh = nasaMetrics.ventoKmh ?? Number((nasaMetrics.windSpeed2m * 3.6).toFixed(1));
-  const temDadoRealOuSimulado =
-    Boolean(opcoes.isSimulated) ||
+  const temDadoReal =
     Boolean(nasaMetrics.nasaLive) ||
     Boolean(nasaMetrics.openMeteoLive);
 
-  if (!temDadoRealOuSimulado) {
+  if (!temDadoReal) {
     return {
       autorizado: false,
       motivo: 'SMS bloqueado: sem leitura ao vivo confirmada (modo fallback offline).',
@@ -1835,13 +1882,11 @@ app.post('/api/analyze-field', async (req, res) => {
 
     // 5. Portão de Certeza para SMS 2G: nunca confia só na IA — só dispara se física/INMET confirmarem perigo real
     const certezaSms = avaliarCertezaAlertaSms(nasaMetrics, fieldReq.regiao, alertaOficialInmet, {
-      isSimulated: simulateRisk === 'red',
+      isSimulated: Boolean(simulateRisk),
     });
 
     let smsAlert = null;
-    const temTelefoneExplicito =
-      typeof req.body?.telefone_produtor === 'string' && req.body.telefone_produtor.trim().length >= 8;
-    if ((resultadoFrontEnd.risk === 'red' && certezaSms.autorizado) || temTelefoneExplicito) {
+    if (!simulateRisk && resultadoFrontEnd.risk === 'red' && certezaSms.autorizado) {
       try {
         smsAlert = await dispararAlertaSms2G(
           fieldReq,
@@ -1853,7 +1898,7 @@ app.post('/api/analyze-field', async (req, res) => {
       } catch {
         // Ignora erro de envio externo
       }
-    } else if (resultadoFrontEnd.risk === 'red' && !certezaSms.autorizado) {
+    } else if (!certezaSms.autorizado && (resultadoFrontEnd.risk === 'red' || simulateRisk)) {
       console.log(`🛡️ [PORTÃO SMS 2G] ${certezaSms.motivo}`);
     }
 
@@ -2247,4 +2292,10 @@ module.exports = {
   atualizarMemoriaAgricola,
   validarAssinaturaTwilio,
   calcularDeltaT,
+  calcularJanelaHorariaHoje,
+  buscarDadosNasaParaFrontEnd,
+  cacheNasaPorCoordenada,
+  cacheDiagnosticoIa,
+  CACHE_NASA_TTL_MS,
+  CACHE_IA_TTL_MS,
 };
