@@ -4,6 +4,7 @@
  */
 
 const memoriaTalhoes = new Map();
+const assinaturasTalhoes = new Map();
 
 function obterChaveTalhao(centroid) {
   if (!centroid || typeof centroid.lat !== 'number' || typeof centroid.lng !== 'number') {
@@ -36,17 +37,30 @@ function atualizarMemoriaAgricola(fieldReq, nasaMetrics, opcoes = {}) {
   const gPath = monocultura ? 0.42 : 0.14;
 
   const chave = obterChaveTalhao(fieldReq.centroid);
-  const anterior =
-    !opcoes.stateless && memoriaTalhoes.has(chave)
-      ? memoriaTalhoes.get(chave)
-      : {
-          residuosRres: 0.55,
-          nitrogenioRN: 0.45,
-          carbonoRC: 0.68,
-          raizesRroot: 0.52,
-          patogenosRpath: 0.48,
-          ciclosRegistrados: 0,
-        };
+  const diaIso = String(opcoes.diaIso || fieldReq.plannedDate || new Date().toISOString().slice(0, 10));
+  const assinatura = `${diaIso}|${rotacao}|${chuvaMm}`;
+  const temMemoria = !opcoes.stateless && memoriaTalhoes.has(chave);
+
+  if (
+    temMemoria &&
+    (opcoes.deduplicar || opcoes.idempotente) &&
+    !opcoes.forcarNovoCiclo &&
+    !opcoes.registrarEvento &&
+    assinaturasTalhoes.get(chave) === assinatura
+  ) {
+    return { ...memoriaTalhoes.get(chave) };
+  }
+
+  const anterior = temMemoria
+    ? memoriaTalhoes.get(chave)
+    : {
+        residuosRres: 0.55,
+        nitrogenioRN: 0.45,
+        carbonoRC: 0.68,
+        raizesRroot: 0.52,
+        patogenosRpath: 0.48,
+        ciclosRegistrados: 0,
+      };
 
   const atualizado = {
     residuosRres: round2(clamp01(rho.res * anterior.residuosRres + gRes)),
@@ -60,6 +74,7 @@ function atualizarMemoriaAgricola(fieldReq, nasaMetrics, opcoes = {}) {
 
   if (!opcoes.stateless && fieldReq.centroid) {
     memoriaTalhoes.set(chave, atualizado);
+    assinaturasTalhoes.set(chave, assinatura);
   }
   return atualizado;
 }
@@ -91,20 +106,28 @@ function avaliarOperacaoPlanejada(fieldReq, nasaMetrics, regiao) {
   let chuvaRef = nasaMetrics.predictedRain;
   let ventoRef = nasaMetrics.ventoKmh ?? Number((nasaMetrics.windSpeed2m * 3.6).toFixed(1));
 
-  if (diasAteAcao >= 2 && diasAteAcao <= 7) {
-    precisaoPrevisaoPct = Math.max(72, 84 - diasAteAcao * 2);
-    horizonteDescricao = `Janela de ${diasAteAcao} dias: Open-Meteo diário + Cadeia de Markov NASA`;
+  let ensembleIndisponivelSemana2 = false;
+
+  if (diasAteAcao >= 1 && diasAteAcao <= 7) {
+    if (diasAteAcao >= 2) {
+      precisaoPrevisaoPct = Math.max(72, 84 - diasAteAcao * 2);
+      horizonteDescricao = `Janela de ${diasAteAcao} dias: Open-Meteo diário + Cadeia de Markov NASA`;
+    }
     const prevDia = nasaMetrics.forecastPorData?.[dataAlvoStr];
     if (prevDia) {
       if (typeof prevDia.chuvaMm === 'number') chuvaRef = prevDia.chuvaMm;
       if (typeof prevDia.vento2mKmh === 'number') ventoRef = prevDia.vento2mKmh;
     }
   } else if (diasAteAcao >= 8 && diasAteAcao <= 14) {
-    precisaoPrevisaoPct = nasaMetrics.ensemble14d?.confiancaConsensoPct
-      ? Math.min(76, Math.max(60, Math.round(nasaMetrics.ensemble14d.confiancaConsensoPct * 0.78)))
-      : 66;
-    horizonteDescricao = `2ª semana (${diasAteAcao} dias): Tendência por 31 cenários (Ensemble) + Markov`;
-    if (nasaMetrics.ensemble14d) {
+    if (!nasaMetrics.ensemble14d) {
+      ensembleIndisponivelSemana2 = true;
+      precisaoPrevisaoPct = 35;
+      horizonteDescricao = `2ª semana (${diasAteAcao} dias): Ensemble 14d indisponível · apenas tendência Markov`;
+    } else {
+      precisaoPrevisaoPct = nasaMetrics.ensemble14d.confiancaConsensoPct
+        ? Math.min(76, Math.max(60, Math.round(nasaMetrics.ensemble14d.confiancaConsensoPct * 0.78)))
+        : 66;
+      horizonteDescricao = `2ª semana (${diasAteAcao} dias): Tendência por 31 cenários (Ensemble) + Markov`;
       chuvaRef = Math.round(nasaMetrics.ensemble14d.chuvaMedianaSemana2Mm / 3);
     }
   } else if (diasAteAcao > 14) {
@@ -115,7 +138,10 @@ function avaliarOperacaoPlanejada(fieldReq, nasaMetrics, regiao) {
   let veredito = 'LIBERADA';
   let recomendacao = '';
 
-  if (operacao === 'Pulverizar') {
+  if (ensembleIndisponivelSemana2) {
+    veredito = 'ATENCAO';
+    recomendacao = `Dados insuficientes para ${operacao.toLowerCase()} ${fieldReq.crop} em ${dataAlvoStr} (${diasAteAcao} dias): os dados de consenso do Ensemble 14d para a 2ª semana estão indisponíveis; use apenas tendência Markov e reavalie mais próximo da data (${regiao.fonte}).`;
+  } else if (operacao === 'Pulverizar') {
     if (diasAteAcao >= 8 && diasAteAcao <= 14) {
       precisaoPrevisaoPct = Math.min(55, Math.max(45, Math.round(precisaoPrevisaoPct * 0.68)));
     } else if (diasAteAcao > 14) {
@@ -241,10 +267,14 @@ function avaliarModeloBiofisicoProbabilistico(fieldReq, nasaMetrics, regiao, opc
 
   const Rt = atualizarMemoriaAgricola(fieldReq, nasaMetrics, {
     stateless: opcoes.stateless ?? !fieldReq.centroid,
+    deduplicar: !opcoes.forcarNovoCiclo && !opcoes.registrarEvento,
+    diaIso: opcoes.diaIso || fieldReq.plannedDate,
+    forcarNovoCiclo: opcoes.forcarNovoCiclo,
+    registrarEvento: opcoes.registrarEvento,
   });
 
   const supPct = Number(nasaMetrics.soilMoisture ?? 50);
-  const raizPct = Number(nasaMetrics.smapRootWetness ?? supPct);
+  const raizPct = Number(nasaMetrics.rootZoneMoisture ?? nasaMetrics.smapRootWetness ?? supPct);
   const argilaPct = Number(nasaMetrics.soilGrids?.argilaPct ?? 35);
   const tempSolo = Number(nasaMetrics.soilTempC ?? 24);
   const chuvaMm = Number(nasaMetrics.predictedRain ?? 0);
