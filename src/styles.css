@@ -155,6 +155,8 @@ h1 { font-size: 30px; line-height: 1.3; font-weight: 800; margin: 8px 0; }
 .map-location { position: absolute; left: 18px; bottom: 38px; background: var(--map-ink); color: var(--primary-foreground); padding: 10px 12px; border-radius: 5px; font-size: 10px; display: flex; align-items: center; gap: 8px; z-index: 500; }
 .map-location .map-coordinates { opacity: .65; font-size: 9px; }.map-temperature, .map-precipitation { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 9px; font-weight: 600; }.map-message, .map-draw-message { position: absolute; top: 75px; left: 18px; right: 70px; z-index: 500; padding: 10px; background: var(--card); color: var(--foreground); border-radius: 4px; font-size: 11px; }
 .is-drawing .leaflet-container { cursor: crosshair; }.field-boundary { stroke-width: 3; stroke-linejoin: round; }.field-vertex { stroke: var(--card); fill: var(--primary); fill-opacity: 1; stroke-width: 2; }
+.field-vertex-handle { box-sizing: border-box; width: 14px; height: 14px; border-radius: 9999px; background: #10B981; border: 2px solid #ECFDF5; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.35); cursor: grab; }
+.field-vertex-handle:active { cursor: grabbing; }
 .map-tools { display: flex; gap: 8px; padding: 14px 18px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
 .map-tools button { font-size: 11px; }
 .map-tools .example-button { margin-left: auto; }

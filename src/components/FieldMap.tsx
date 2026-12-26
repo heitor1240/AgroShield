@@ -305,6 +305,16 @@ export default function FieldMap(props: Props) {
     ? getFieldLayerView(props.analysis, props.activeLayer, props.currentWeather)
     : null;
   const polygonRef = useRef<LeafletPolygon | null>(null);
+  const vertexIcon = useMemo(
+    () =>
+      divIcon({
+        className: "field-vertex-handle",
+        html: "",
+        iconSize: [14, 14],
+        iconAnchor: [7, 7],
+      }),
+    [],
+  );
   const weatherLat = Number(
     (props.field?.centroid.lat ?? props.center[0]).toFixed(2),
   );
@@ -463,14 +473,35 @@ export default function FieldMap(props: Props) {
         ) : (
           <Polyline positions={props.points} pathOptions={{ className: "field-boundary" }} />
         )}
-        {props.points.map((point, index) => (
-          <CircleMarker
-            key={`${point.join(",")}-${index}`}
-            center={point}
-            radius={5}
-            pathOptions={{ className: "field-vertex" }}
-          />
-        ))}
+        {props.points.map((point, index) =>
+          !props.analysis ? (
+            <Marker
+              key={`vertex-handle-${index}`}
+              position={point}
+              icon={vertexIcon}
+              draggable={true}
+              title={!props.drawing ? "Arraste para ajustar" : undefined}
+              eventHandlers={{
+                dragend: (e) => {
+                  const latLng = e.target.getLatLng();
+                  const nextPoints = props.points.map((pt, i) =>
+                    i === index ? ([latLng.lat, latLng.lng] as Coordinate) : pt,
+                  );
+                  props.onPointsChange(nextPoints);
+                },
+              }}
+            >
+              {!props.drawing && <Tooltip direction="top">Arraste para ajustar</Tooltip>}
+            </Marker>
+          ) : (
+            <CircleMarker
+              key={`${point.join(",")}-${index}`}
+              center={point}
+              radius={5}
+              pathOptions={{ className: "field-vertex" }}
+            />
+          ),
+        )}
         {props.field && props.analysis && props.points.length >= 3 && (
           <FieldCentroidMarker
             field={props.field}
