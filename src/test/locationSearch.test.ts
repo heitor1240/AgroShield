@@ -45,4 +45,24 @@ describe("Location search", () => {
       "Os serviços de busca de localização estão indisponíveis",
     );
   });
+
+  it("resolves direct coordinates without calling fetch", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    await expect(searchLocation(" -24.015, -52.438 ")).resolves.toEqual([-24.015, -52.438]);
+    await expect(searchLocation("-24.015 -52.438")).resolves.toEqual([-24.015, -52.438]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("resolves Google Maps URLs without calling fetch", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    await expect(
+      searchLocation("https://www.google.com/maps/@-24.015,-52.438,15z"),
+    ).resolves.toEqual([-24.015, -52.438]);
+    await expect(
+      searchLocation("https://maps.google.com/?q=-24.015,-52.438"),
+    ).resolves.toEqual([-24.015, -52.438]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

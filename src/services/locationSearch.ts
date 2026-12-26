@@ -22,6 +22,55 @@ function toCoordinate(latitude: unknown, longitude: unknown): Coordinate | null 
   return [lat, lng];
 }
 
+const DIRECT_COORD_PATTERN =
+  /^\s*([+-]?\d+(?:\.\d+)?)\s*(?:,|\s)\s*([+-]?\d+(?:\.\d+)?)\s*$/;
+const MAPS_AT_PATTERN = /@([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?)/;
+const MAPS_DATA_PATTERN = /!3d([+-]?\d+(?:\.\d+)?)!4d([+-]?\d+(?:\.\d+)?)/;
+
+function parseLocalCoordinates(query: string): Coordinate | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+
+  const directMatch = trimmed.match(DIRECT_COORD_PATTERN);
+  if (directMatch) {
+    return toCoordinate(directMatch[1], directMatch[2]);
+  }
+
+  const isMapsUrl =
+    /^https?:\/\//i.test(trimmed) ||
+    /google\.com\/maps|maps\.google\./i.test(trimmed);
+  if (!isMapsUrl) return null;
+
+  const atMatch = trimmed.match(MAPS_AT_PATTERN);
+  if (atMatch) {
+    const coord = toCoordinate(atMatch[1], atMatch[2]);
+    if (coord) return coord;
+  }
+
+  const dataMatch = trimmed.match(MAPS_DATA_PATTERN);
+  if (dataMatch) {
+    const coord = toCoordinate(dataMatch[1], dataMatch[2]);
+    if (coord) return coord;
+  }
+
+  try {
+    const url = new URL(trimmed);
+    for (const key of ["q", "query", "ll", "center", "sll"]) {
+      const value = url.searchParams.get(key);
+      if (!value) continue;
+      const paramMatch = value.match(DIRECT_COORD_PATTERN);
+      if (paramMatch) {
+        const coord = toCoordinate(paramMatch[1], paramMatch[2]);
+        if (coord) return coord;
+      }
+    }
+  } catch {
+    // Ignore malformed URLs and fall back to geocoding providers
+  }
+
+  return null;
+}
+
 async function searchNominatim(query: string): Promise<Coordinate | null> {
   const params = new URLSearchParams({
     format: "jsonv2",
@@ -63,6 +112,9 @@ async function searchPhoton(query: string): Promise<Coordinate | null> {
 }
 
 export async function searchLocation(query: string): Promise<Coordinate | null> {
+  const directCoordinate = parseLocalCoordinates(query);
+  if (directCoordinate) return directCoordinate;
+
   const providers: GeocodingProvider[] = [searchNominatim, searchPhoton];
   let unavailableProviders = 0;
 
