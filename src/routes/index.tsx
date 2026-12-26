@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Sprout,
   Trash2,
+  Undo2,
   Wheat,
   X,
 } from "lucide-react";
@@ -227,6 +228,7 @@ function Index() {
     setResult(null);
     setPoints([]);
     setDrawing(true);
+    setMobileExpanded(false);
   }
 
   return (
@@ -245,23 +247,62 @@ function Index() {
         </div>
       </div>
       {step === 1 && (
-        <div className="map-toolbar" aria-label="Ferramentas do mapa">
+        <div className="map-toolbar" role="toolbar" aria-label="Ferramentas do mapa">
           <Button
+            type="button"
             variant={drawing ? "default" : "outline"}
             size="sm"
             data-drawing={drawing}
+            aria-pressed={drawing}
+            aria-label={
+              drawing
+                ? points.length < 3
+                  ? `Concluir talhão (${points.length} de 3 vértices mínimos marcados)`
+                  : `Concluir talhão com ${points.length} vértices`
+                : "Desenhar talhão no mapa"
+            }
+            title={
+              drawing && points.length < 3
+                ? "Marque pelo menos 3 vértices no mapa para concluir"
+                : undefined
+            }
             disabled={drawing && points.length < 3}
             onClick={() => {
-              if (drawing) setDrawing(false);
-              else startDrawing();
+              if (drawing) {
+                setDrawing(false);
+                setMobileExpanded(false);
+              } else {
+                startDrawing();
+              }
             }}
           >
             <Pentagon />
-            {drawing ? "Concluir Talhão" : "Desenhar Talhão"}
+            {drawing ? `Concluir Talhão (${points.length})` : "Desenhar Talhão"}
           </Button>
+          {drawing && points.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`Desfazer último ponto (${points.length} ${points.length === 1 ? "vértice marcado" : "vértices marcados"})`}
+              title="Desfazer último ponto"
+              onClick={() => setPoints((current) => current.slice(0, -1))}
+            >
+              <Undo2 /> Desfazer ponto
+            </Button>
+          )}
           <Button
+            type="button"
             variant="outline"
             size="sm"
+            aria-label={drawing ? "Cancelar desenho e limpar pontos" : "Limpar talhão"}
+            title={
+              points.length === 0 && !drawing
+                ? "Nenhum ponto ou talhão para limpar"
+                : drawing
+                  ? "Cancelar desenho e limpar pontos"
+                  : "Limpar talhão"
+            }
             disabled={points.length === 0 && !drawing}
             onClick={() => {
               setPoints([]);
@@ -272,12 +313,15 @@ function Index() {
             <Trash2 /> Limpar
           </Button>
           <Button
+            type="button"
             variant="outline"
             size="sm"
+            aria-label="Usar talhão exemplo em Campo Mourão"
             onClick={() => {
               setStep(1);
               setPoints(EXAMPLE_FIELD);
               setDrawing(false);
+              setMobileExpanded(false);
               const exField = calculateField(EXAMPLE_FIELD);
               setCenter(
                 exField ? [exField.centroid.lat, exField.centroid.lng] : INITIAL_CENTER,

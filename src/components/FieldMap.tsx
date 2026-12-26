@@ -65,16 +65,36 @@ function MapBehavior({
   focusBounds,
 }: Props) {
   const map = useMap();
+  const [zoom, setZoom] = useState(() => map.getZoom());
+  const minZoom = map.getMinZoom();
+  const maxZoom = map.getMaxZoom();
+
   useEffect(() => {
     (window as unknown as { __agroMap?: unknown }).__agroMap = map;
   }, [map]);
   useEffect(() => {
     map.setView(center, 14, { animate: false });
+    setZoom(14);
   }, [map, center]);
   useEffect(() => {
     if (drawing || points.length < 3) return;
-    if (focusBounds) map.flyToBounds(points, { padding: [60, 60], maxZoom: 16, duration: 1.25 });
-    else map.fitBounds(points, { padding: [60, 60], maxZoom: 16, animate: false });
+    const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+    const mapHeight = map.getSize().y;
+    const mobileBottomPadding =
+      isMobile && !focusBounds && mapHeight > 160
+        ? Math.min(Math.round(mapHeight * 0.45), Math.max(24, mapHeight - 120))
+        : 60;
+    const boundsOptions =
+      isMobile && !focusBounds
+        ? {
+            paddingTopLeft: [24, 72] as [number, number],
+            paddingBottomRight: [24, mobileBottomPadding] as [number, number],
+            maxZoom: 16,
+          }
+        : { padding: [60, 60] as [number, number], maxZoom: 16 };
+
+    if (focusBounds) map.flyToBounds(points, { ...boundsOptions, duration: 1.25 });
+    else map.fitBounds(points, { ...boundsOptions, animate: false });
   }, [map, points, drawing, focusBounds]);
   useEffect(() => {
     const container = map.getContainer();
@@ -122,32 +142,40 @@ function MapBehavior({
     click: (e) => {
       if (drawing) onPointsChange([...points, [e.latlng.lat, e.latlng.lng]]);
     },
+    zoomend: () => {
+      setZoom(map.getZoom());
+    },
   });
   return (
-    <div className="map-zoom">
+    <div className="map-zoom" role="group" aria-label="Controles de zoom e centralização do mapa">
       <Button
+        type="button"
         variant="map"
         size="icon"
         aria-label="Aproximar mapa"
         title="Aproximar"
+        disabled={zoom >= maxZoom}
         onClick={() => map.zoomIn()}
       >
         <Plus />
       </Button>
       <Button
+        type="button"
         variant="map"
         size="icon"
         aria-label="Afastar mapa"
         title="Afastar"
+        disabled={zoom <= minZoom}
         onClick={() => map.zoomOut()}
       >
         <Minus />
       </Button>
       <Button
+        type="button"
         variant="map"
         size="icon"
-        aria-label="Centralizar em Campo Mourão"
-        title="Campo Mourão"
+        aria-label="Centralizar mapa em Campo Mourão"
+        title="Centralizar em Campo Mourão"
         onClick={() => map.setView(INITIAL_CENTER, 14, { animate: false })}
       >
         <LocateFixed />
@@ -329,7 +357,12 @@ export default function FieldMap(props: Props) {
         />
         <TileLayer url="https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}" />
         {(radarOn || props.activeLayer === "rain-heatmap") && radarUrl && (
-          <TileLayer url={radarUrl} opacity={props.activeLayer === "rain-heatmap" ? 0.65 : 0.55} />
+          <TileLayer
+            url={radarUrl}
+            maxNativeZoom={7}
+            maxZoom={18}
+            opacity={props.activeLayer === "rain-heatmap" ? 0.65 : 0.55}
+          />
         )}
         {props.activeLayer === "rain-heatmap" &&
           !props.currentWeather &&
@@ -413,12 +446,20 @@ export default function FieldMap(props: Props) {
         </div>
       )}
       {props.drawing && (
-        <div className="map-draw-message">Marque os vértices do talhão no mapa</div>
+        <div className="map-draw-message" role="status" aria-live="polite">
+          {props.points.length === 0
+            ? "Toque no mapa para marcar o 1º vértice do talhão"
+            : props.points.length < 3
+              ? `${props.points.length} ${props.points.length === 1 ? "vértice marcado" : "vértices marcados"} · faltam ${3 - props.points.length} para fechar o polígono`
+              : `${props.points.length} vértices marcados · clique em "Concluir Talhão" para finalizar`}
+        </div>
       )}
       <div className="map-layer">
         <Layers size={15} /> Satélite Esri
         <button
           type="button"
+          aria-pressed={radarOn}
+          aria-label={radarOn ? "Desativar radar de chuva" : "Ativar radar de chuva"}
           onClick={toggleRadar}
           style={{
             marginLeft: 8,
