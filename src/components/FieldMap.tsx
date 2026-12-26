@@ -15,6 +15,7 @@ import { divIcon, type Polygon as LeafletPolygon } from "leaflet";
 import {
   Search,
   LocateFixed,
+  Navigation,
   Plus,
   Minus,
   Layers,
@@ -61,11 +62,15 @@ function MapBehavior({
   onPointsChange,
   drawing,
   center,
+  onCenterChange,
   layoutVersion,
   focusBounds,
-}: Props) {
+  onLocationError,
+}: Props & { onLocationError: (message: string) => void }) {
   const map = useMap();
   const [zoom, setZoom] = useState(() => map.getZoom());
+  const [locating, setLocating] = useState(false);
+  const skipNextCenterZoomRef = useRef(false);
   const minZoom = map.getMinZoom();
   const maxZoom = map.getMaxZoom();
 
@@ -73,6 +78,10 @@ function MapBehavior({
     (window as unknown as { __agroMap?: unknown }).__agroMap = map;
   }, [map]);
   useEffect(() => {
+    if (skipNextCenterZoomRef.current) {
+      skipNextCenterZoomRef.current = false;
+      return;
+    }
     map.setView(center, 14, { animate: false });
     setZoom(14);
   }, [map, center]);
@@ -146,6 +155,47 @@ function MapBehavior({
       setZoom(map.getZoom());
     },
   });
+  function handleLocateMe() {
+    onLocationError("");
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      onLocationError("Geolocalização não é suportada neste navegador.");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setLocating(false);
+        const nextCenter: Coordinate = [
+          position.coords.latitude,
+          position.coords.longitude,
+        ];
+        skipNextCenterZoomRef.current = true;
+        map.setView(nextCenter, 15, { animate: true });
+        setZoom(15);
+        onCenterChange(nextCenter);
+      },
+      (geoError) => {
+        setLocating(false);
+        if (geoError.code === 1) {
+          onLocationError(
+            "Permissão de localização negada. Ative o GPS no navegador ou busque pela cidade.",
+          );
+          return;
+        }
+        if (geoError.code === 2) {
+          onLocationError("Não foi possível obter sua localização atual pelo GPS.");
+          return;
+        }
+        if (geoError.code === 3) {
+          onLocationError("Tempo esgotado ao obter sua localização. Tente novamente.");
+          return;
+        }
+        onLocationError("Não foi possível acessar sua localização.");
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 },
+    );
+  }
+
   return (
     <div className="map-zoom" role="group" aria-label="Controles de zoom e centralização do mapa">
       <Button
@@ -179,6 +229,17 @@ function MapBehavior({
         onClick={() => map.setView(INITIAL_CENTER, 14, { animate: false })}
       >
         <LocateFixed />
+      </Button>
+      <Button
+        type="button"
+        variant="map"
+        size="icon"
+        aria-label="Minha localização (GPS)"
+        title="Minha localização (GPS)"
+        disabled={locating}
+        onClick={handleLocateMe}
+      >
+        {locating ? <LoaderCircle className="animate-spin" /> : <Navigation />}
       </Button>
     </div>
   );
@@ -418,14 +479,14 @@ export default function FieldMap(props: Props) {
             currentWeather={props.currentWeather}
           />
         )}
-        <MapBehavior {...props} />
+        <MapBehavior {...props} onLocationError={setError} />
       </MapContainer>
       {props.showSearch && (
         <form className="map-search" onSubmit={search}>
           <Search size={18} />
           <input
-            aria-label="Buscar cidade ou fazenda"
-            placeholder="Buscar cidade ou fazenda"
+            aria-label="Buscar cidade, fazenda ou lat, lng"
+            placeholder="Buscar cidade, fazenda ou lat, lng"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
