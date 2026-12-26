@@ -224,22 +224,41 @@ export default function AnalysisDashboard({
   const afternoonDetail = windBlocked
     ? `Vento ${analysis.windSpeedKmh} km/h · limite ${analysis.windLimitKmh} km/h`
     : analysis.deltaTStatus === "EVAPORACAO_ALTA"
-      ? `ΔT ${analysis.deltaT}°C · evaporação elevada`
+      ? typeof analysis.deltaT === "number"
+        ? `ΔT ${formatNumber(analysis.deltaT)}°C · evaporação elevada`
+        : "ΔT elevado · evaporação elevada"
       : `${formatHumidityWindow(weatherWindows.afternoon)} · validar vento, ΔT e bula`;
+  const hourlyWindowSummary = analysis.hourlyWindow?.resumo?.trim() || "";
+  const hourlyBestWindow = analysis.hourlyWindow?.melhorJanela?.trim() || "";
+  const hourlySafeHours =
+    typeof analysis.hourlyWindow?.horasSeguras === "number"
+      ? analysis.hourlyWindow.horasSeguras
+      : null;
+  const quickSmsQuestions = [
+    `Posso pulverizar ${field.crop} agora?`,
+    `Posso plantar ${field.crop} hoje?`,
+    `Posso adubar ${field.crop} hoje?`,
+    `Posso colher ${field.crop} hoje?`,
+  ];
   const trafficAttention = displayedSoilMoisture >= 65;
   const trafficDetail = trafficAttention
     ? `Umidade ${displayedSoilMoisture}% · atenção em baixadas; confirme suporte do solo antes de tráfego`
     : `Umidade ${displayedSoilMoisture}% · confirme trafegabilidade por vistoria local`;
 
-  async function handleSendSms2G(event: React.FormEvent) {
-    event.preventDefault();
-    if (!smsQuestion.trim()) return;
+  async function submitSmsQuestion(questionText: string) {
+    const trimmed = questionText.trim();
+    if (!trimmed || smsLoading) return;
     setSmsLoading(true);
     try {
-      setSmsReply(await sendSms2GQuery(smsQuestion, field, backendUrl, analysis, smsPhone));
+      setSmsReply(await sendSms2GQuery(trimmed, field, backendUrl, analysis, smsPhone));
     } finally {
       setSmsLoading(false);
     }
+  }
+
+  async function handleSendSms2G(event: React.FormEvent) {
+    event.preventDefault();
+    await submitSmsQuestion(smsQuestion);
   }
 
   function handleExportPdf() {
@@ -415,21 +434,38 @@ export default function AnalysisDashboard({
           variant="outline"
           size="sm"
           onClick={handleExportPdf}
-          aria-label="Exportar parecer em PDF"
+          aria-label="Exportar parecer técnico do talhão em PDF"
+          title="Exportar parecer técnico em PDF"
         >
-          <FileDown size={15} /> Exportar PDF
+          <FileDown size={15} aria-hidden="true" /> Exportar PDF
         </Button>
       </div>
       <section className="operations-panel" aria-label="Janela operacional de hoje">
         <div className="operations-heading">
           <div>
             <span className="eyebrow">JANELA OPERACIONAL DE HOJE</span>
-            <h2><Clock3 size={16} /> Timeline de campo</h2>
+            <h2><Clock3 size={16} aria-hidden="true" /> Timeline de campo</h2>
           </div>
           <span className={`data-mode-chip ${isDemo ? "is-demo" : ""}`}>
             {currentWeather ? "TEMPERATURA · OPEN-METEO" : "SEM PREVISÃO HORÁRIA"}
           </span>
         </div>
+        {hourlyWindowSummary && (
+          <div
+            className="markov-strip"
+            style={{ marginTop: 0, marginBottom: "12px" }}
+            role="status"
+            aria-label="Melhores horários hoje"
+          >
+            <strong>
+              <Clock3 size={12} className="inline mr-1" aria-hidden="true" />
+              Melhores horários hoje
+              {hourlyBestWindow ? ` · ${hourlyBestWindow}` : ""}
+              {hourlySafeHours !== null ? ` (${hourlySafeHours}h seguras)` : ""}
+            </strong>
+            <span>{hourlyWindowSummary}</span>
+          </div>
+        )}
         <div className="timeline-grid">
           <div className={`timeline-cell ${weatherWindows.morning ? "timeline-good" : "timeline-muted"}`}>
             <div className="timeline-period-heading">
@@ -532,47 +568,72 @@ export default function AnalysisDashboard({
           role="tabpanel"
           aria-labelledby="tab-tactical"
         >
-          {analysis.operationPlan && (
-            <section
-              className={`operation-plan-card plan-${analysis.operationPlan.veredito.toLowerCase()}`}
-            >
-              <div className="operation-plan-top">
-                <div>
-                  <span className="eyebrow">
-                    PARECER DIRETO DO MANUAL OFICIAL (SEM DEPENDER DA IA)
-                  </span>
-                  <h3>
-                    {analysis.operationPlan.operacao} em {analysis.operationPlan.data}
-                    {analysis.operationPlan.diasAteAcao === 0
-                      ? " (Hoje)"
-                      : ` (daqui a ${analysis.operationPlan.diasAteAcao} dias)`}
-                    {" · "}
-                    {analysis.operationPlan.veredito === "LIBERADA"
-                      ? "LIBERADA"
-                      : analysis.operationPlan.veredito === "ATENCAO"
-                        ? "ATENÇÃO"
-                        : "NÃO RECOMENDADA"}
-                  </h3>
+          {analysis.operationPlan && (() => {
+            const plan = analysis.operationPlan;
+            const planVerdict = plan.veredito || "ATENCAO";
+            const planVerdictLabel =
+              planVerdict === "LIBERADA"
+                ? "LIBERADA"
+                : planVerdict === "ATENCAO"
+                  ? "ATENÇÃO"
+                  : "NÃO RECOMENDADA";
+            const daysText =
+              typeof plan.diasAteAcao !== "number"
+                ? ""
+                : plan.diasAteAcao === 0
+                  ? " (Hoje)"
+                  : plan.diasAteAcao === 1
+                    ? " (daqui a 1 dia)"
+                    : ` (daqui a ${plan.diasAteAcao} dias)`;
+            return (
+              <section
+                className={`operation-plan-card plan-${planVerdict.toLowerCase()}`}
+              >
+                <div className="operation-plan-top">
+                  <div>
+                    <span className="eyebrow">
+                      PARECER DIRETO DO MANUAL OFICIAL (SEM DEPENDER DA IA)
+                    </span>
+                    <h3>
+                      {plan.operacao || "Operação"}
+                      {plan.data ? ` em ${plan.data}` : ""}
+                      {daysText}
+                      {" · "}
+                      {planVerdictLabel}
+                    </h3>
+                  </div>
+                  <div className="operation-accuracy-badge">
+                    <strong>
+                      {typeof plan.precisaoPrevisaoPct === "number"
+                        ? `${plan.precisaoPrevisaoPct}%`
+                        : "—"}
+                    </strong>
+                    <span>acerto estimado</span>
+                  </div>
                 </div>
-                <div className="operation-accuracy-badge">
-                  <strong>{analysis.operationPlan.precisaoPrevisaoPct}%</strong>
-                  <span>acerto estimado</span>
+                {plan.recomendacao && (
+                  <p className="operation-plan-rec">{plan.recomendacao}</p>
+                )}
+                <div className="operation-plan-meta">
+                  {plan.soloAnalisado && (
+                    <span>
+                      <strong>Solo:</strong> {plan.soloAnalisado}
+                    </span>
+                  )}
+                  {plan.horizonteDescricao && (
+                    <span>
+                      <strong>Base da previsão:</strong> {plan.horizonteDescricao}
+                    </span>
+                  )}
+                  {plan.fonteOficial && (
+                    <span>
+                      <strong>Manual:</strong> {plan.fonteOficial}
+                    </span>
+                  )}
                 </div>
-              </div>
-              <p className="operation-plan-rec">{analysis.operationPlan.recomendacao}</p>
-              <div className="operation-plan-meta">
-                <span>
-                  <strong>Solo:</strong> {analysis.operationPlan.soloAnalisado}
-                </span>
-                <span>
-                  <strong>Base da previsão:</strong> {analysis.operationPlan.horizonteDescricao}
-                </span>
-                <span>
-                  <strong>Manual:</strong> {analysis.operationPlan.fonteOficial}
-                </span>
-              </div>
-            </section>
-          )}
+              </section>
+            );
+          })()}
           <div className="dashboard-grid">
             <section className="tactical">
               <div className="section-heading">
@@ -651,27 +712,31 @@ export default function AnalysisDashboard({
                 )}
                 {typeof analysis.pressureHpa === "number" && (
                   <div>
-                    <Gauge size={18} />
+                    <Gauge size={18} aria-hidden="true" />
                     <strong>
-                      {analysis.pressureHpa} <small>hPa</small>
+                      {formatNumber(analysis.pressureHpa)} <small>hPa</small>
                     </strong>
                     <span>
-                      Pressão ({analysis.pressureTrend === "QUEDA_BRUSCA"
+                      Pressão (
+                      {analysis.pressureTrend === "QUEDA_BRUSCA"
                         ? "Queda brusca · frente"
                         : analysis.pressureTrend === "INSTAVEL"
                           ? "Instável"
-                          : "Estável"}
+                          : analysis.pressureTrend === "ESTAVEL" || !analysis.pressureTrend
+                            ? "Estável"
+                            : analysis.pressureTrend}
                       {typeof analysis.pressureDropHpa === "number" && analysis.pressureDropHpa < 0
-                        ? ` · ${analysis.pressureDropHpa} hPa`
-                        : ""})
+                        ? ` · ${formatNumber(analysis.pressureDropHpa)} hPa`
+                        : ""}
+                      )
                     </span>
                   </div>
                 )}
                 {typeof analysis.deltaT === "number" && (
                   <div>
-                    <Thermometer size={18} />
+                    <Thermometer size={18} aria-hidden="true" />
                     <strong>
-                      {analysis.deltaT} <small>°C ΔT</small>
+                      {formatNumber(analysis.deltaT)} <small>°C ΔT</small>
                     </strong>
                     <span>
                       Pulverização:{" "}
@@ -681,7 +746,7 @@ export default function AnalysisDashboard({
                           ? "Evaporação alta (>10°C)"
                           : "Atenção"}
                       {typeof analysis.umidadeRelativaPct === "number"
-                        ? ` · UR ${analysis.umidadeRelativaPct}%`
+                        ? ` · UR ${formatNumber(analysis.umidadeRelativaPct)}%`
                         : ""}
                     </span>
                   </div>
@@ -690,26 +755,31 @@ export default function AnalysisDashboard({
               {analysis.markov && (
                 <div className="markov-strip">
                   <strong>
-                    Tendência Estocástica (Cadeia de Markov · {analysis.markov.diasAnalisados}d
+                    Tendência Estocástica (Cadeia de Markov ·{" "}
+                    {typeof analysis.markov.diasAnalisados === "number"
+                      ? `${analysis.markov.diasAnalisados}d`
+                      : "histórico"}{" "}
                     NASA):
                   </strong>
                   <span>
-                    Janela seca em 3 dias: <b>{analysis.markov.janelaSeca3dPct}%</b> · Persistência
-                    de risco em 7 dias: <b>{analysis.markov.persistenciaRisco7dPct}%</b>
+                    Janela seca em 3 dias:{" "}
+                    <b>{analysis.markov.janelaSeca3dPct ?? "—"}%</b> · Persistência de risco em 7
+                    dias: <b>{analysis.markov.persistenciaRisco7dPct ?? "—"}%</b>
                   </span>
                 </div>
               )}
               {analysis.ensemble14d && (
                 <div className="markov-strip">
                   <strong>
-                    Previsão por Conjunto (Ensemble · {analysis.ensemble14d.totalMembros} cenários,
-                    Dias 8–14):
+                    Previsão por Conjunto (Ensemble ·{" "}
+                    {analysis.ensemble14d.totalMembros ?? "—"} cenários, Dias 8–14):
                   </strong>
                   <span>
-                    Consenso de <b>{analysis.ensemble14d.confiancaConsensoPct}%</b> para semana{" "}
-                    <b>{analysis.ensemble14d.tendenciaSemana2.toLowerCase()}</b> (mediana{" "}
-                    {analysis.ensemble14d.chuvaMedianaSemana2Mm} mm
-                    {analysis.ensemble14d.balancoHidrico7dMm !== null
+                    Consenso de <b>{analysis.ensemble14d.confiancaConsensoPct ?? "—"}%</b> para
+                    semana{" "}
+                    <b>{(analysis.ensemble14d.tendenciaSemana2 ?? "variável").toLowerCase()}</b>{" "}
+                    (mediana {analysis.ensemble14d.chuvaMedianaSemana2Mm ?? "—"} mm
+                    {typeof analysis.ensemble14d.balancoHidrico7dMm === "number"
                       ? ` · Balanço hídrico 7d: ${analysis.ensemble14d.balancoHidrico7dMm >= 0 ? "+" : ""}${analysis.ensemble14d.balancoHidrico7dMm} mm`
                       : ""}
                     )
@@ -722,36 +792,48 @@ export default function AnalysisDashboard({
                   <span>
                     Condição:{" "}
                     <b>
-                      {analysis.biophysModel.crencaHmm.regimeDominante === "SATURADO_ESTRESSE"
+                      {analysis.biophysModel.crencaHmm?.regimeDominante === "SATURADO_ESTRESSE"
                         ? "Solo encharcado"
-                        : analysis.biophysModel.crencaHmm.regimeDominante === "SECO_FAVORAVEL"
+                        : analysis.biophysModel.crencaHmm?.regimeDominante === "SECO_FAVORAVEL"
                           ? "Solo seco"
                           : "Condição ideal"}
                     </b>{" "}
-                    (Ideal {analysis.biophysModel.crencaHmm.probabilidadesPct.ideal}% · Encharcado{" "}
-                    {analysis.biophysModel.crencaHmm.probabilidadesPct.saturado}%) · Infiltração
-                    (INFₜ):{" "}
-                    <b>{analysis.biophysModel.estadoBiofisico.infiltracaoEstimadaMmH} mm/h</b> ·
-                    Melhor decisão agora (π*):{" "}
-                    <b>{analysis.biophysModel.politicaOtima.acaoOtima}</b>
+                    (Ideal {analysis.biophysModel.crencaHmm?.probabilidadesPct?.ideal ?? "—"}% ·
+                    Encharcado{" "}
+                    {analysis.biophysModel.crencaHmm?.probabilidadesPct?.saturado ?? "—"}%) ·
+                    Infiltração (INFₜ):{" "}
+                    <b>
+                      {analysis.biophysModel.estadoBiofisico?.infiltracaoEstimadaMmH ?? "—"} mm/h
+                    </b>{" "}
+                    · Melhor decisão agora (π*):{" "}
+                    <b>{analysis.biophysModel.politicaOtima?.acaoOtima || "Monitorar"}</b>
                   </span>
                 </div>
               )}
-              {(analysis.elevation || analysis.hourlyWindow) && (
+              {(typeof analysis.elevation?.altitudeMediaM === "number" || hourlyWindowSummary) && (
                 <div className="markov-strip">
                   <strong>Relevo do Talhão &amp; Janela Horária (24h):</strong>
                   <span>
-                    {analysis.elevation && (
+                    {typeof analysis.elevation?.altitudeMediaM === "number" && (
                       <>
-                        Altitude <b>{analysis.elevation.altitudeMediaM} m</b> · Desnível{" "}
-                        <b>{analysis.elevation.desnivelM} m</b> (declividade{" "}
-                        {analysis.elevation.declividadePct}%)
+                        Altitude <b>{analysis.elevation.altitudeMediaM} m</b>
+                        {typeof analysis.elevation.desnivelM === "number" && (
+                          <>
+                            {" "}
+                            · Desnível <b>{analysis.elevation.desnivelM} m</b>
+                          </>
+                        )}
+                        {typeof analysis.elevation.declividadePct === "number" && (
+                          <> (declividade {analysis.elevation.declividadePct}%)</>
+                        )}
                       </>
                     )}
-                    {analysis.elevation && analysis.hourlyWindow && " · "}
-                    {analysis.hourlyWindow && (
+                    {typeof analysis.elevation?.altitudeMediaM === "number" &&
+                      hourlyWindowSummary &&
+                      " · "}
+                    {hourlyWindowSummary && (
                       <>
-                        Pulverização hoje: <b>{analysis.hourlyWindow.resumo}</b>
+                        Pulverização hoje: <b>{hourlyWindowSummary}</b>
                       </>
                     )}
                   </span>
@@ -839,20 +921,58 @@ export default function AnalysisDashboard({
                 POST /api/sms-responder · Máx 150 chars
               </span>
             </div>
-            {analysis.smsAlert && (
+            {analysis.smsAlert?.mensagem?.trim() && (
               <div className="sms-outbound-alert" role="status">
                 <strong>
-                  Alerta Vermelho 2G Disparado Automaticamente ({analysis.smsAlert.caracteres}/150
-                  chars para {analysis.smsAlert.para}):
+                  Alerta Vermelho 2G Disparado Automaticamente (
+                  {typeof analysis.smsAlert.caracteres === "number"
+                    ? analysis.smsAlert.caracteres
+                    : analysis.smsAlert.mensagem.trim().length}
+                  /150 chars para {analysis.smsAlert.para?.trim() || "produtor cadastrado"}):
                 </strong>
-                <p>"{analysis.smsAlert.mensagem}"</p>
+                <p style={{ overflowWrap: "anywhere" }}>"{analysis.smsAlert.mensagem.trim()}"</p>
               </div>
             )}
-            <form className="sms-simulator-form" onSubmit={handleSendSms2G}>
+            <form
+              className="sms-simulator-form"
+              onSubmit={handleSendSms2G}
+              aria-busy={smsLoading}
+            >
               <label htmlFor="sms-input" className="form-label">
                 Simular SMS enviado pelo agricultor do trator (rede 2G GSM)
-                <span>Trava pós-IA e escapamento TwiML ativos</span>
+                <span>Trava pós-IA e escapamento TwiML ativos · pressione Enter ou Enviar</span>
               </label>
+              <div
+                role="group"
+                aria-label="Perguntas rápidas para simular SMS 2G"
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "6px",
+                  marginBottom: "10px",
+                  alignItems: "center",
+                }}
+              >
+                <span style={{ fontSize: "11px", color: "var(--muted-foreground)" }}>
+                  Perguntas rápidas:
+                </span>
+                {quickSmsQuestions.map((quickQuestion) => (
+                  <Button
+                    key={quickQuestion}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={smsLoading}
+                    aria-label={`Simular pergunta: ${quickQuestion}`}
+                    onClick={() => {
+                      setSmsQuestion(quickQuestion);
+                      void submitSmsQuestion(quickQuestion);
+                    }}
+                  >
+                    {quickQuestion}
+                  </Button>
+                ))}
+              </div>
               <div className="sms-input-row">
                 <input
                   id="sms-phone"
@@ -863,6 +983,7 @@ export default function AnalysisDashboard({
                   onChange={(event) => setSmsPhone(event.target.value)}
                   placeholder="Telefone real (opcional, ex.: 44999874707)"
                   aria-label="Telefone para envio real de SMS (opcional)"
+                  disabled={smsLoading}
                 />
                 <input
                   id="sms-input"
@@ -871,38 +992,73 @@ export default function AnalysisDashboard({
                   value={smsQuestion}
                   onChange={(event) => setSmsQuestion(event.target.value)}
                   placeholder="Ex.: Posso pulverizar a soja agora?"
+                  aria-label="Pergunta para simular envio de SMS 2G"
+                  disabled={smsLoading}
                   required
                 />
-                <Button type="submit" disabled={smsLoading}>
+                <Button
+                  type="submit"
+                  disabled={smsLoading || !smsQuestion.trim()}
+                  aria-label="Enviar consulta simulada de SMS 2G"
+                >
                   {smsLoading ? (
-                    <LoaderCircle size={16} className="animate-spin" />
+                    <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
                   ) : (
-                    <Send size={15} />
+                    <Send size={15} aria-hidden="true" />
                   )}
                   {smsLoading ? "Consultando..." : "Enviar SMS 2G"}
                 </Button>
               </div>
             </form>
-            {smsReply && (
-              <div className="sms-reply-card">
-                <div className="sms-reply-header">
-                  <span>
-                    <strong>Resposta SMS 2G ({smsReply.caracteres}/150 caracteres)</strong> · Fonte:{" "}
-                    {smsReply.fonte_manual} ({smsReply.regiao})
-                    {smsReply.enviado_sms_real ? " · 📲 SMS real enviado!" : ""}
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowTwiml((visible) => !visible)}
-                  >
-                    {showTwiml ? "Ocultar TwiML XML" : "Ver Payload TwiML (Twilio)"}
-                  </Button>
-                </div>
-                <p className="sms-reply-bubble">{smsReply.resposta_sms}</p>
-                {showTwiml && <pre className="sms-twiml-code">{smsReply.twiml}</pre>}
+            {smsLoading && (
+              <div
+                className="sms-reply-card"
+                role="status"
+                aria-live="polite"
+                style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" }}
+              >
+                <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
+                <span>Consultando gateway SMS 2G e regras do manual oficial...</span>
               </div>
             )}
+            {smsReply && (() => {
+              const replyText =
+                smsReply.resposta_sms?.trim() || "Sem resposta retornada pelo gateway SMS.";
+              const replyChars =
+                typeof smsReply.caracteres === "number" ? smsReply.caracteres : replyText.length;
+              const replyManual =
+                smsReply.fonte_manual?.trim() || analysis.manualSource || "EMBRAPA";
+              const replyRegion = smsReply.regiao?.trim() || analysis.regionCode || "BR";
+              const replyTwiml = smsReply.twiml?.trim() || "";
+              return (
+                <div className="sms-reply-card" aria-live="polite">
+                  <div className="sms-reply-header">
+                    <span>
+                      <strong>Resposta SMS 2G ({replyChars}/150 caracteres)</strong> · Fonte:{" "}
+                      {replyManual} ({replyRegion})
+                      {smsReply.enviado_sms_real ? " · SMS real enviado!" : ""}
+                    </span>
+                    {replyTwiml && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-expanded={showTwiml}
+                        onClick={() => setShowTwiml((visible) => !visible)}
+                      >
+                        {showTwiml ? "Ocultar TwiML XML" : "Ver Payload TwiML (Twilio)"}
+                      </Button>
+                    )}
+                  </div>
+                  <p className="sms-reply-bubble" style={{ overflowWrap: "anywhere" }}>
+                    {replyText}
+                  </p>
+                  {showTwiml && replyTwiml && (
+                    <pre className="sms-twiml-code">{replyTwiml}</pre>
+                  )}
+                </div>
+              );
+            })()}
           </section>
         </div>
       )}
