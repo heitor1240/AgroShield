@@ -38,6 +38,21 @@ function persistSavedFields(fields: SavedField[]): void {
   }
 }
 
+function isValidSavedPoint(point: unknown): point is Coordinate {
+  return (
+    Array.isArray(point) &&
+    point.length >= 2 &&
+    typeof point[0] === "number" &&
+    typeof point[1] === "number" &&
+    Number.isFinite(point[0]) &&
+    Number.isFinite(point[1]) &&
+    point[0] >= -90 &&
+    point[0] <= 90 &&
+    point[1] >= -180 &&
+    point[1] <= 180
+  );
+}
+
 export function loadSavedFields(): SavedField[] {
   const storage = getStorage();
   if (!storage) return [];
@@ -54,7 +69,11 @@ export function loadSavedFields(): SavedField[] {
           typeof (item as SavedField).id === "string" &&
           typeof (item as SavedField).name === "string" &&
           Array.isArray((item as SavedField).points) &&
+          (item as SavedField).points.length >= 3 &&
+          (item as SavedField).points.every(isValidSavedPoint) &&
           typeof (item as SavedField).areaHectares === "number" &&
+          Number.isFinite((item as SavedField).areaHectares) &&
+          (item as SavedField).areaHectares > 0 &&
           typeof (item as SavedField).crop === "string" &&
           typeof (item as SavedField).createdAt === "string",
       )

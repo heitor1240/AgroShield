@@ -102,8 +102,9 @@ function Index() {
   const [climateScenario, setClimateScenario] = useState<ClimateScenario>("current");
   const [plannedOperation, setPlannedOperation] = useState<PlannedOperation>("Pulverizar");
   const [plannedDate, setPlannedDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [backendUrl, setBackendUrl] = useState("http://localhost:3000");
-  const [urlDraft, setUrlDraft] = useState("http://localhost:3000");
+  const defaultBackendUrl = import.meta.env["VITE_API_URL"] || "http://localhost:3000";
+  const [backendUrl, setBackendUrl] = useState(defaultBackendUrl);
+  const [urlDraft, setUrlDraft] = useState(defaultBackendUrl);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [urlError, setUrlError] = useState("");
   const [progress, setProgress] = useState(0);
@@ -127,6 +128,18 @@ function Index() {
     setSavedFields(loadSavedFields());
   }, []);
 
+  useEffect(() => {
+    if (!connectionOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setConnectionOpen(false);
+        setUrlError("");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [connectionOpen]);
+
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -134,7 +147,7 @@ function Index() {
       const text = await file.text();
       const importedPoints = parseFieldGeoContent(text, file.name);
       const calc = calculateField(importedPoints);
-      if (!calc) {
+      if (!calc || calc.areaHectares <= 0) {
         throw new Error("Não foi possível calcular a área do polígono importado.");
       }
       setPoints(importedPoints);
@@ -218,7 +231,7 @@ function Index() {
     setStep(2);
     const [response] = await Promise.all([
       analyzeField(payload, backendUrl),
-      new Promise((resolve) => window.setTimeout(resolve, 4500)),
+      new Promise((resolve) => window.setTimeout(resolve, 450)),
     ]);
     if (id !== runId.current) return;
     setProgress(100);
@@ -228,16 +241,21 @@ function Index() {
         setStep(3);
         setMobileExpanded(false);
       }
-    }, 500);
+    }, 150);
   }
 
   async function simulateScenario(risk: Risk) {
     if (!request) return;
+    const id = ++runId.current;
     setSimulatingRisk(risk);
     try {
-      setResult(await analyzeField({ ...request, simulateRisk: risk }, backendUrl));
+      const next = await analyzeField({ ...request, simulateRisk: risk }, backendUrl);
+      if (id !== runId.current) return;
+      setResult(next);
     } finally {
-      setSimulatingRisk(null);
+      if (id === runId.current) {
+        setSimulatingRisk(null);
+      }
     }
   }
 
@@ -262,7 +280,7 @@ function Index() {
       setConnectionOpen(false);
       setUrlError("");
     } catch {
-      setUrlError("Informe um endereço válido, começando com https://.");
+      setUrlError("Informe um endereço válido, começando com http:// ou https://.");
     }
   }
 
@@ -448,6 +466,7 @@ function Index() {
             className={`connection-badge is-${connectionState}`}
             onClick={() => {
               setUrlDraft(backendUrl);
+              setUrlError("");
               setConnectionOpen(true);
             }}
           >
@@ -681,7 +700,7 @@ function Index() {
                 </Button>
                 <p className="activation-note">
                   <LockKeyhole size={10} className="inline mr-1" />
-                  {field
+                  {field && field.areaHectares > 0
                     ? "Pronto para iniciar a análise"
                     : "Desenhe ou carregue um talhão para continuar"}
                 </p>
@@ -795,7 +814,10 @@ function Index() {
         <div
           className="connection-dialog"
           onClick={(event) => {
-            if (event.target === event.currentTarget) setConnectionOpen(false);
+            if (event.target === event.currentTarget) {
+              setConnectionOpen(false);
+              setUrlError("");
+            }
           }}
         >
           <section
@@ -810,7 +832,10 @@ function Index() {
                 variant="ghost"
                 size="icon"
                 aria-label="Fechar"
-                onClick={() => setConnectionOpen(false)}
+                onClick={() => {
+                  setConnectionOpen(false);
+                  setUrlError("");
+                }}
               >
                 <X />
               </Button>
@@ -840,6 +865,7 @@ function Index() {
                   variant="outline"
                   onClick={() => {
                     setBackendUrl("");
+                    setUrlError("");
                     setConnectionOpen(false);
                   }}
                 >

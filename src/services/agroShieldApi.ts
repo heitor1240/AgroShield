@@ -70,6 +70,7 @@ export interface Sms2GResponse {
   enviado_sms_real?: boolean;
   twiml: string;
   timestamp: string;
+  fallbackOffline?: boolean;
 }
 export interface MarkovTrend {
   estadoAtual: "SECO" | "MODERADO" | "CRITICO";
@@ -141,6 +142,17 @@ export interface FieldAnalysis {
     resumo: string;
   } | null;
   smsAlert?: SmsAlertLog | null;
+  climateScenario?: string;
+  alertaDefesaCivil?: {
+    id?: string | null;
+    evento: string;
+    severidade: string;
+    fonte: string;
+  } | null;
+  smsGate?: {
+    autorizado: boolean;
+    motivo: string;
+  } | null;
   guidance: string;
   actions: string[];
   technicalReason: string;
@@ -230,6 +242,111 @@ function isAnalysis(value: unknown): value is FieldAnalysis {
     v["actions"].every((a) => typeof a === "string")
   );
 }
+function sanitizeAnalysis(result: FieldAnalysis): FieldAnalysis {
+  const safeGrid = Array.isArray(result.rainHeatmapGrid)
+    ? result.rainHeatmapGrid.filter(
+        (cell): cell is NonNullable<FieldAnalysis["rainHeatmapGrid"]>[number] =>
+          Boolean(cell) &&
+          typeof cell === "object" &&
+          typeof cell.label === "string" &&
+          typeof cell.lat === "number" &&
+          Number.isFinite(cell.lat) &&
+          typeof cell.lng === "number" &&
+          Number.isFinite(cell.lng) &&
+          typeof cell.rain24hMm === "number" &&
+          Number.isFinite(cell.rain24hMm),
+      )
+    : undefined;
+
+  const rawHw = result.hourlyWindow as unknown;
+  const hwObj =
+    rawHw && typeof rawHw === "object" && !Array.isArray(rawHw)
+      ? (rawHw as Record<string, unknown>)
+      : null;
+  const safeHourlyWindow = hwObj
+    ? {
+        melhorJanela:
+          typeof hwObj["melhorJanela"] === "string" ? hwObj["melhorJanela"] : "",
+        horasSeguras:
+          typeof hwObj["horasSeguras"] === "number" &&
+          Number.isFinite(hwObj["horasSeguras"])
+            ? hwObj["horasSeguras"]
+            : 0,
+        resumo: typeof hwObj["resumo"] === "string" ? hwObj["resumo"] : "",
+      }
+    : null;
+
+  const rawDefesa = result.alertaDefesaCivil as unknown;
+  const defesaObj =
+    rawDefesa && typeof rawDefesa === "object" && !Array.isArray(rawDefesa)
+      ? (rawDefesa as Record<string, unknown>)
+      : null;
+  const safeDefesaCivil =
+    defesaObj &&
+    typeof defesaObj["evento"] === "string" &&
+    typeof defesaObj["severidade"] === "string" &&
+    typeof defesaObj["fonte"] === "string"
+      ? {
+          id: typeof defesaObj["id"] === "string" ? defesaObj["id"] : null,
+          evento: defesaObj["evento"],
+          severidade: defesaObj["severidade"],
+          fonte: defesaObj["fonte"],
+        }
+      : null;
+
+  const rawSmsGate = result.smsGate as unknown;
+  const gateObj =
+    rawSmsGate && typeof rawSmsGate === "object" && !Array.isArray(rawSmsGate)
+      ? (rawSmsGate as Record<string, unknown>)
+      : null;
+  const safeSmsGate =
+    gateObj &&
+    typeof gateObj["autorizado"] === "boolean" &&
+    typeof gateObj["motivo"] === "string"
+      ? {
+          autorizado: gateObj["autorizado"],
+          motivo: gateObj["motivo"],
+        }
+      : null;
+
+  const rawSmsAlert = result.smsAlert as unknown;
+  const safeSmsAlert =
+    rawSmsAlert &&
+    typeof rawSmsAlert === "object" &&
+    !Array.isArray(rawSmsAlert) &&
+    typeof (rawSmsAlert as Record<string, unknown>)["mensagem"] === "string"
+      ? (result.smsAlert ?? null)
+      : null;
+
+  const isPlainObj = (val: unknown) =>
+    Boolean(val) && typeof val === "object" && !Array.isArray(val);
+
+  const sanitized: FieldAnalysis = {
+    ...result,
+    hourlyWindow: safeHourlyWindow,
+    alertaDefesaCivil: safeDefesaCivil,
+    smsGate: safeSmsGate,
+    smsAlert: safeSmsAlert,
+    markov: isPlainObj(result.markov) ? (result.markov ?? null) : null,
+    ensemble14d: isPlainObj(result.ensemble14d) ? (result.ensemble14d ?? null) : null,
+    operationPlan: isPlainObj(result.operationPlan) ? (result.operationPlan ?? null) : null,
+    biophysModel: isPlainObj(result.biophysModel) ? (result.biophysModel ?? null) : null,
+    elevation: isPlainObj(result.elevation) ? (result.elevation ?? null) : null,
+  };
+
+  if (safeGrid !== undefined) {
+    sanitized.rainHeatmapGrid = safeGrid;
+  } else {
+    delete sanitized.rainHeatmapGrid;
+  }
+
+  if (typeof result.climateScenario !== "string") {
+    delete sanitized.climateScenario;
+  }
+
+  return sanitized;
+}
+
 export async function analyzeField(
   data: FieldRequest,
   backendUrl?: string,
@@ -247,7 +364,7 @@ export async function analyzeField(
     if (!response.ok) throw new Error("Falha na análise");
     const result: unknown = await response.json();
     if (!isAnalysis(result)) throw new Error("Resposta incompatível");
-    return { ...result, source: "api" };
+    return sanitizeAnalysis({ ...result, source: "api" });
   } catch {
     return {
       ...makeDemoAnalysis(data.simulateRisk ?? "yellow"),
@@ -310,6 +427,16 @@ export function makeDemoSms2GResponse(
   };
 }
 
+function isSms2GResponse(value: unknown): value is Sms2GResponse {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v["resposta_sms"] === "string" &&
+    typeof v["twiml"] === "string" &&
+    ["red", "yellow", "green"].includes(String(v["risco_fisico"]))
+  );
+}
+
 export async function sendSms2GQuery(
   mensagem: string,
   field: FieldRequest,
@@ -335,8 +462,13 @@ export async function sendSms2GQuery(
       signal: AbortSignal.timeout(20000),
     });
     if (!response.ok) throw new Error("Falha ao consultar SMS 2G no back-end");
-    return (await response.json()) as Sms2GResponse;
+    const data: unknown = await response.json();
+    if (!isSms2GResponse(data)) throw new Error("Resposta SMS 2G inválida");
+    return data;
   } catch {
-    return makeDemoSms2GResponse(mensagem, field, analysis);
+    return {
+      ...makeDemoSms2GResponse(mensagem, field, analysis),
+      fallbackOffline: true,
+    };
   }
 }

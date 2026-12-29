@@ -1,4 +1,4 @@
-import type { Coordinate } from "@/lib/field";
+import { calculateField, type Coordinate } from "@/lib/field";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -42,6 +42,11 @@ function finalizePolygonRing(coordinates: Coordinate[]): Coordinate[] {
 
   if (result.length < 3) {
     throw new Error("O polígono precisa ter pelo menos 3 vértices válidos.");
+  }
+
+  const calc = calculateField(result);
+  if (!calc || !Number.isFinite(calc.areaHectares) || calc.areaHectares <= 1e-6) {
+    throw new Error("O polígono importado possui área nula ou pontos colineares.");
   }
 
   return result;
@@ -176,7 +181,7 @@ function parseKml(content: string): Coordinate[] {
     throw new Error("Nenhuma tag <coordinates> encontrada no arquivo KML.");
   }
 
-  const tokens = rawCoords.trim().split(/\s+/).filter(Boolean);
+  const tokens = rawCoords.trim().replace(/,\s+/g, ",").split(/\s+/).filter(Boolean);
   const coordinates: Coordinate[] = [];
 
   for (const token of tokens) {

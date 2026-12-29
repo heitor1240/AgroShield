@@ -79,4 +79,40 @@ describe("saved-fields", () => {
     window.localStorage.setItem("agroshield:saved-fields:v1", "{invalid-json");
     expect(loadSavedFields()).toEqual([]);
   });
+
+  it("filters out corrupted items with invalid points or non-finite coordinates", () => {
+    window.localStorage.setItem(
+      "agroshield:saved-fields:v1",
+      JSON.stringify([
+        {
+          id: "bad-points",
+          name: "Corrompido 1",
+          points: [[-24.01, "NaN"], [-24.02, -52.43], [-24.03, -52.44]],
+          areaHectares: 25,
+          crop: "Soja",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "out-of-range",
+          name: "Corrompido 2",
+          points: [[-95, -52.44], [-24.02, -52.43], [-24.03, -52.44]],
+          areaHectares: 25,
+          crop: "Soja",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "valid-field",
+          name: "Talhão Válido",
+          points: EXAMPLE_FIELD,
+          areaHectares: 52.4,
+          crop: "Soja",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ]),
+    );
+
+    const loaded = loadSavedFields();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]?.id).toBe("valid-field");
+  });
 });

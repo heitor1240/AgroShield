@@ -115,4 +115,49 @@ describe("parseFieldGeoContent", () => {
       /fora dos limites válidos/i,
     );
   });
+
+  it("parses KML coordinates with spaces after commas", () => {
+    const kml = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Placemark>
+      <Polygon>
+        <outerBoundaryIs>
+          <LinearRing>
+            <coordinates>
+              -52.4415, -24.0118, 620
+              -52.4338, -24.0125, 625
+              -52.4348, -24.0182, 618
+              -52.4415, -24.0118, 620
+            </coordinates>
+          </LinearRing>
+        </outerBoundaryIs>
+      </Polygon>
+    </Placemark>
+  </Document>
+</kml>`;
+
+    expect(parseFieldGeoContent(kml, "espacos.kml")).toEqual([
+      [-24.0118, -52.4415],
+      [-24.0125, -52.4338],
+      [-24.0182, -52.4348],
+    ]);
+  });
+
+  it("rejects degenerate polygons with collinear points or zero area", () => {
+    const collinearGeoJson = JSON.stringify({
+      type: "Polygon",
+      coordinates: [
+        [
+          [-52.44, -24.01],
+          [-52.43, -24.01],
+          [-52.42, -24.01],
+        ],
+      ],
+    });
+
+    expect(() => parseFieldGeoContent(collinearGeoJson, "colinear.geojson")).toThrow(
+      /área nula|colineares/i,
+    );
+  });
 });
