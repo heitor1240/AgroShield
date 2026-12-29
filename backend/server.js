@@ -42,6 +42,7 @@ const {
 } = require('./services/biophys');
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 
 // CORS liberado para o Front-end (Vite / TanStack Start) acessar sem bloqueio do navegador
@@ -135,14 +136,15 @@ async function salvarAnaliseNoBanco(fieldRequest, nasaMetrics, analysisResponse)
 const INITIAL_CENTER = { lat: -24.045, lng: -52.383 }; // Campo Mourão, PR
 
 function normalizarFieldRequest(body = {}) {
+  const safeBody = body && typeof body === 'object' ? body : {};
   const cropValidos = ['Soja', 'Milho', 'Trigo', 'Outro'];
-  const crop = cropValidos.includes(body.crop) ? body.crop : 'Soja';
+  const crop = cropValidos.includes(safeBody.crop) ? safeBody.crop : 'Soja';
   const currentRotation =
-    typeof body.currentRotation === 'string' && body.currentRotation.trim()
-      ? body.currentRotation.trim()
+    typeof safeBody.currentRotation === 'string' && safeBody.currentRotation.trim()
+      ? safeBody.currentRotation.trim()
       : 'Soja → Milho Safrinha';
 
-  const polygon = Array.isArray(body.polygon) ? body.polygon : [];
+  const polygon = Array.isArray(safeBody.polygon) ? safeBody.polygon : [];
 
   // Tenta calcular centroide e área usando @turf/turf a partir dos vértices [lat, lng] enviados pelo Front-end
   let calcCentroid = null;
@@ -178,8 +180,8 @@ function normalizarFieldRequest(body = {}) {
   }
 
   // Valida que lat/lng realmente existem (não null/vazio) e estão dentro dos limites geodésicos da Terra (-90..90 e -180..180)
-  const rawLat = body?.centroid?.lat;
-  const rawLng = body?.centroid?.lng;
+  const rawLat = safeBody?.centroid?.lat;
+  const rawLng = safeBody?.centroid?.lng;
   const latValida =
     rawLat !== null &&
     rawLat !== undefined &&
@@ -206,22 +208,22 @@ function normalizarFieldRequest(body = {}) {
         ? calcCentroid
         : INITIAL_CENTER;
 
-  const areaInput = Number(body?.areaHectares);
+  const areaInput = Number(safeBody?.areaHectares);
   const areaHectares =
     Number.isFinite(areaInput) && areaInput > 0 ? Number(areaInput.toFixed(2)) : calcAreaHa || 29.8;
 
   const operacoesValidas = ['Pulverizar', 'Plantar', 'Adubar', 'Colher'];
-  const plannedOperation = operacoesValidas.includes(body.plannedOperation)
-    ? body.plannedOperation
+  const plannedOperation = operacoesValidas.includes(safeBody.plannedOperation)
+    ? safeBody.plannedOperation
     : 'Pulverizar';
 
   const hojeIso = new Date().toISOString().slice(0, 10);
-  const rawDate = typeof body.plannedDate === 'string' ? body.plannedDate.trim() : '';
+  const rawDate = typeof safeBody.plannedDate === 'string' ? safeBody.plannedDate.trim() : '';
   const plannedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : hojeIso;
 
   const cenariosValidos = ['current', 'el-nino-2023-24', 'la-nina-2021-22'];
-  const climateScenario = cenariosValidos.includes(body.climateScenario)
-    ? body.climateScenario
+  const climateScenario = cenariosValidos.includes(safeBody.climateScenario)
+    ? safeBody.climateScenario
     : 'current';
 
   return {
@@ -249,6 +251,16 @@ const cacheNasaPorCoordenada = new Map();
 const cacheDiagnosticoIa = new Map();
 const CACHE_NASA_TTL_MS = 15 * 60 * 1000;
 const CACHE_IA_TTL_MS = 10 * 60 * 1000;
+
+function setCacheBounded(map, key, val, max = 200) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= max) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, val);
+}
 
 function calcularJanelaHorariaHoje(hourly) {
   const hTimes = Array.isArray(hourly?.time) ? hourly.time : [];
@@ -365,51 +377,94 @@ async function buscarOpenMeteoTempoReal(lat, lng) {
     const daily = res?.data?.daily || {};
     const hourly = res?.data?.hourly || {};
 
-    const chuvasAll = (daily.precipitation_sum || []).filter(
-      (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600
-    );
-    const chuvas24h = chuvasAll.slice(0, 3);
-    const ventos10mKmh = (daily.wind_speed_10m_max || [])
-      .slice(0, 3)
-      .filter((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 200);
-    const et0List = (daily.et0_fao_evapotranspiration || []).filter(
-      (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 30
-    );
-    const tempsSolo = (hourly.soil_temperature_0cm || []).filter(
-      (v) => typeof v === 'number' && Number.isFinite(v) && v >= -20 && v <= 70
-    );
-    const umidSoloVol = (hourly.soil_moisture_0_to_1cm || []).filter(
-      (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1
-    );
+    const isValidRain = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600;
+    const isValidWind = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 200;
+    const isValidEt0 = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 30;
+    const isValidSoilTemp = (v) => typeof v === 'number' && Number.isFinite(v) && v >= -20 && v <= 70;
+    const isValidSoilMoist = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+    const isValidNum = (v) => typeof v === 'number' && Number.isFinite(v);
+
+    // past_days=1&forecast_days=7 => índice 0 é ontem, 1 é hoje, 2 é amanhã (nunca deslocar por null)
+    const dailyPrec = Array.isArray(daily.precipitation_sum) ? daily.precipitation_sum : [];
+    const dailyWind = Array.isArray(daily.wind_speed_10m_max) ? daily.wind_speed_10m_max : [];
+    const dailyEt0 = Array.isArray(daily.et0_fao_evapotranspiration)
+      ? daily.et0_fao_evapotranspiration
+      : [];
+
+    const pHoje = isValidRain(dailyPrec[1]) ? dailyPrec[1] : null;
+    const pAmanha = isValidRain(dailyPrec[2]) ? dailyPrec[2] : null;
+    const chuvas24h = [pHoje, pAmanha].filter((v) => v !== null);
+
+    const wHoje = isValidWind(dailyWind[1]) ? dailyWind[1] : null;
+    const wAmanha = isValidWind(dailyWind[2]) ? dailyWind[2] : null;
+    const ventos10mKmh = [wHoje, wAmanha].filter((v) => v !== null);
 
     if (chuvas24h.length === 0 && ventos10mKmh.length === 0) return null;
 
-    const chuva24hMm = chuvas24h.length > 0 ? Math.round(Math.max(...chuvas24h)) : 0;
+    const chuva24hMm = Math.round(Math.max(pHoje ?? 0, pAmanha ?? 0));
     // Conversão padrão FAO-56 de vento a 10m para 2m: u2 = u10 * 0.748 (para comparar com NASA WS2M)
     const maxVento10mKmh = ventos10mKmh.length > 0 ? Math.max(...ventos10mKmh) : 0;
     const vento2mKmh = Number((maxVento10mKmh * 0.748).toFixed(1));
     const vento2mMs = Number((vento2mKmh / 3.6).toFixed(1));
 
-    const chuva7dMm = chuvasAll.reduce((a, b) => a + b, 0);
-    const et07dMm = et0List.reduce((a, b) => a + b, 0);
-    const balancoHidrico7dMm =
-      et0List.length > 0 ? Math.round(chuva7dMm - et07dMm) : null;
+    // Balanço hídrico dos 7 dias futuros (índices 1..7, excluindo ontem = 0)
+    const chuvas7d = dailyPrec.slice(1, 8).filter(isValidRain);
+    const et07d = dailyEt0.slice(1, 8).filter(isValidEt0);
+    const chuva7dMm = chuvas7d.reduce((a, b) => a + b, 0);
+    const et07dMm = et07d.reduce((a, b) => a + b, 0);
+    const balancoHidrico7dMm = et07d.length > 0 ? Math.round(chuva7dMm - et07dMm) : null;
 
-    const soilTempC =
-      tempsSolo.length > 0 ? Number(tempsSolo[tempsSolo.length - 1].toFixed(1)) : null;
-    const soilVolumetricM3 =
-      umidSoloVol.length > 0 ? Number(umidSoloVol[umidSoloVol.length - 1].toFixed(3)) : null;
+    // Índice correspondente à hora atual em hourly.time dentro de hoje (24..47), fallback para 36 (12h)
+    const hTimes = Array.isArray(hourly.time) ? hourly.time : [];
+    const offsetSec = Number(res?.data?.utc_offset_seconds);
+    const agoraRef = Number.isFinite(offsetSec)
+      ? new Date(Date.now() + offsetSec * 1000)
+      : new Date();
+    const prefixoHoraAtual = agoraRef.toISOString().slice(0, 13);
+    const prefixoUtc = new Date().toISOString().slice(0, 13);
+    let idxHoraAtual = -1;
+    for (let i = 24; i < Math.min(48, hTimes.length); i++) {
+      const t = String(hTimes[i] || '');
+      if (t.startsWith(prefixoHoraAtual) || t.startsWith(prefixoUtc)) {
+        idxHoraAtual = i;
+        break;
+      }
+    }
+    if (idxHoraAtual === -1) {
+      idxHoraAtual = hTimes.length > 36 ? 36 : Math.min(24, Math.max(0, hTimes.length - 1));
+    }
 
+    const hSoilTemp = Array.isArray(hourly.soil_temperature_0cm) ? hourly.soil_temperature_0cm : [];
+    const hSoilMoist = Array.isArray(hourly.soil_moisture_0_to_1cm)
+      ? hourly.soil_moisture_0_to_1cm
+      : [];
     const hTempAir = Array.isArray(hourly.temperature_2m) ? hourly.temperature_2m : [];
     const hRh = Array.isArray(hourly.relative_humidity_2m) ? hourly.relative_humidity_2m : [];
-    const tempArRaw =
-      typeof hTempAir[24] === 'number' && Number.isFinite(hTempAir[24])
-        ? hTempAir[24]
-        : hTempAir.find((v) => typeof v === 'number' && Number.isFinite(v));
-    const rhRaw =
-      typeof hRh[24] === 'number' && Number.isFinite(hRh[24])
-        ? hRh[24]
-        : hRh.find((v) => typeof v === 'number' && Number.isFinite(v));
+
+    const soilTempRaw = isValidSoilTemp(hSoilTemp[idxHoraAtual])
+      ? hSoilTemp[idxHoraAtual]
+      : isValidSoilTemp(hSoilTemp[36])
+        ? hSoilTemp[36]
+        : hSoilTemp.slice(24, 48).find(isValidSoilTemp);
+    const soilTempC = soilTempRaw !== undefined ? Number(soilTempRaw.toFixed(1)) : null;
+
+    const soilVolRaw = isValidSoilMoist(hSoilMoist[idxHoraAtual])
+      ? hSoilMoist[idxHoraAtual]
+      : isValidSoilMoist(hSoilMoist[36])
+        ? hSoilMoist[36]
+        : hSoilMoist.slice(24, 48).find(isValidSoilMoist);
+    const soilVolumetricM3 = soilVolRaw !== undefined ? Number(soilVolRaw.toFixed(3)) : null;
+
+    const tempArRaw = isValidNum(hTempAir[idxHoraAtual])
+      ? hTempAir[idxHoraAtual]
+      : isValidNum(hTempAir[36])
+        ? hTempAir[36]
+        : hTempAir.slice(24, 48).find(isValidNum);
+    const rhRaw = isValidNum(hRh[idxHoraAtual])
+      ? hRh[idxHoraAtual]
+      : isValidNum(hRh[36])
+        ? hRh[36]
+        : hRh.slice(24, 48).find(isValidNum);
     const tempArC = typeof tempArRaw === 'number' ? Number(tempArRaw.toFixed(1)) : null;
     const umidadeRelativaPct = typeof rhRaw === 'number' ? Math.round(rhRaw) : null;
     const { deltaT, deltaTStatus } =
@@ -427,9 +482,11 @@ async function buscarOpenMeteoTempoReal(lat, lng) {
     let pressureTrend = null;
     if (pressoesValidas.length > 0) {
       const pAtual =
-        typeof hPress[24] === 'number' && Number.isFinite(hPress[24])
-          ? hPress[24]
-          : pressoesValidas[pressoesValidas.length - 1];
+        isValidNum(hPress[idxHoraAtual]) && hPress[idxHoraAtual] >= 850 && hPress[idxHoraAtual] <= 1085
+          ? hPress[idxHoraAtual]
+          : isValidNum(hPress[36]) && hPress[36] >= 850 && hPress[36] <= 1085
+            ? hPress[36]
+            : pressoesValidas[pressoesValidas.length - 1];
       pressureHpa = Number(pAtual.toFixed(1));
       const janela24hPress = hPress
         .slice(24, 48)
@@ -535,7 +592,7 @@ async function buscarElevacaoTalhao(polygon, centroid) {
           : 'PLANO';
 
     const value = { altitudeMediaM, desnivelM, declividadePct, riscoTopografico };
-    cacheElevacao.set(chave, { ts: Date.now(), value });
+    setCacheBounded(cacheElevacao, chave, { ts: Date.now(), value });
     return value;
   } catch {
     return null;
@@ -597,10 +654,10 @@ async function buscarPerfilSoloSoilGrids(lat, lng) {
     const url = `https://rest.isric.org/soilgrids/v2.0/properties/query?lon=${lng}&lat=${lat}&property=clay&property=sand&property=phh2o&property=soc&depth=0-5cm&value=mean`;
     const res = await axios.get(url, { timeout: 2000 });
     const perfil = processarSoilGrids(res?.data);
-    cacheSoilGrids.set(chave, { ts: Date.now(), value: perfil });
+    setCacheBounded(cacheSoilGrids, chave, { ts: Date.now(), value: perfil });
     return perfil;
   } catch {
-    cacheSoilGrids.set(chave, { ts: Date.now(), value: null });
+    setCacheBounded(cacheSoilGrids, chave, { ts: Date.now(), value: null });
     return null;
   }
 }
@@ -771,12 +828,12 @@ async function buscarDadosNasaParaFrontEnd(lat, lng) {
 
     const [resClima, resDaily, openMeteo, ensembleRaw, soilGrids, rainHeatmapGrid] =
       await Promise.all([
-        axios.get(urlClimatology, { timeout: 3500 }),
-        axios.get(urlDaily, { timeout: 3500 }),
-        buscarOpenMeteoTempoReal(lat, lng),
-        buscarEnsemble14Dias(lat, lng),
-        buscarPerfilSoloSoilGrids(lat, lng),
-        buscarGradeRegionalChuva(lat, lng),
+        axios.get(urlClimatology, { timeout: 3500 }).catch(() => null),
+        axios.get(urlDaily, { timeout: 3500 }).catch(() => null),
+        buscarOpenMeteoTempoReal(lat, lng).catch(() => null),
+        buscarEnsemble14Dias(lat, lng).catch(() => null),
+        buscarPerfilSoloSoilGrids(lat, lng).catch(() => null),
+        buscarGradeRegionalChuva(lat, lng).catch(() => null),
       ]);
     const ensemble14d = ensembleRaw
       ? {
@@ -818,15 +875,16 @@ async function buscarDadosNasaParaFrontEnd(lat, lng) {
       .filter((v) => typeof v === 'number' && v >= 0 && v <= 60)
       .slice(-10);
 
-    if (chuvasValidas.length === 0) {
+    if (chuvasValidas.length === 0 && !openMeteo) {
       throw new Error('Sem leituras válidas de precipitação na janela recente da NASA.');
     }
 
-    const picoDiarioMm = Math.max(...chuvasValidas);
+    const ultimaChuvaNasaMm =
+      chuvasValidas.length > 0 ? chuvasValidas[chuvasValidas.length - 1] : 0;
     const acumuladoJanelaMm = chuvasValidas.reduce((a, b) => a + b, 0);
-    const nasaPredictedRain = Math.round(Math.max(picoDiarioMm, acumuladoJanelaMm));
+    const nasaPredictedRain = Math.round(ultimaChuvaNasaMm);
 
-    // Fusão conservadora: NASA POWER (principal) + Open-Meteo (tempo real 0h de atraso + próximas 24h)
+    // Fusão conservadora: NASA POWER (último dia válido) + Open-Meteo (tempo real 0h de atraso + próximas 24h)
     const predictedRain = openMeteo
       ? Math.round(Math.max(nasaPredictedRain, openMeteo.chuva24hMm))
       : nasaPredictedRain;
@@ -885,13 +943,14 @@ async function buscarDadosNasaParaFrontEnd(lat, lng) {
       minPhysicalRisk,
       markov,
       ensemble14d,
-      nasaLive: true,
+      nasaAcumulado10dMm: Math.round(acumuladoJanelaMm),
+      nasaLive: chuvasValidas.length > 0,
       openMeteoLive: Boolean(openMeteo),
       dataSources: openMeteo
         ? 'NASA POWER + SMAP (GWETROOT) + Open-Meteo'
         : 'NASA POWER + SMAP (GWETROOT)',
     };
-    cacheNasaPorCoordenada.set(chaveCoord, { data: resultadoNasa, ts: Date.now() });
+    setCacheBounded(cacheNasaPorCoordenada, chaveCoord, { data: resultadoNasa, ts: Date.now() });
     return resultadoNasa;
   } catch (err) {
     console.warn(`⚠️ [FALLBACK NASA]: ${err.message}`);
@@ -1302,24 +1361,35 @@ function contemNumeroAlucinado(texto, nasaMetrics, limites, ventoKmh) {
     nasaMetrics.historicalRain,
     limites.chuvaRedMm,
     Math.round(limites.chuvaRedMm * 0.75),
-    24, // janela "24h" caso apareça próximo
-    48,
   ];
   const kmhPermitidos = [
     ventoKmh,
     limites.ventoDerivaKmh,
     limites.ventoRedKmh,
-    3,
   ];
   const pctPermitidos = [
     nasaMetrics.soilMoisture,
     nasaMetrics.rootZoneMoisture,
     nasaMetrics.riskScore,
+    nasaMetrics.umidadeRelativaPct,
+    nasaMetrics.markov?.janelaSeca3dPct,
+    nasaMetrics.markov?.persistenciaRisco7dPct,
+    nasaMetrics.ensemble14d?.confiancaConsensoPct,
     nasaMetrics.soilGrids?.argilaPct,
     nasaMetrics.soilGrids?.areiaPct,
     limites.umidadeRedPct,
     limites.umidadeRedPct - 10,
     limites.umidadeRedPct - 8,
+  ];
+  const celsiusPermitidos = [
+    nasaMetrics.deltaT,
+    nasaMetrics.soilTempC,
+    nasaMetrics.tempArC,
+    2,
+    8,
+    10,
+    15,
+    35,
   ];
 
   const pertoDeAlgum = (val, lista, tol) =>
@@ -1343,6 +1413,13 @@ function contemNumeroAlucinado(texto, nasaMetrics, limites, ventoKmh) {
     const val = Number(match[1]);
     if (Number.isFinite(val) && !pertoDeAlgum(val, pctPermitidos, 3)) {
       return `Umidade inventada "${match[0]}" não bate com GWETTOP (${nasaMetrics.soilMoisture}%) nem manual (${limites.umidadeRedPct}%)`;
+    }
+  }
+
+  for (const match of normalizado.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*C\b/gi)) {
+    const val = Number(match[1]);
+    if (Number.isFinite(val) && !pertoDeAlgum(val, celsiusPermitidos, 1.5)) {
+      return `Temperatura/Delta-T inventado "${match[0]}" não bate com medições reais`;
     }
   }
 
@@ -1404,7 +1481,9 @@ function auditarEFormatarParaFrontEnd(iaJsonBruto, fieldReq, nasaMetrics) {
   const padrao = defaultsPorRisco[riskFinal];
 
   let guidance =
-    typeof iaJsonBruto?.guidance === 'string' && iaJsonBruto.guidance.trim().length > 10
+    !sofreuVetoDeRisco &&
+    typeof iaJsonBruto?.guidance === 'string' &&
+    iaJsonBruto.guidance.trim().length > 10
       ? iaJsonBruto.guidance.trim()
       : padrao.guidance;
 
@@ -1669,7 +1748,7 @@ Crie o JSON de alerta cruzando os DADOS DE SATÉLITE com as regras estritas do M
 
     // Passa pela Trava 2 (Auditoria determinística e garantia de contrato do Front-end)
     const respostaAuditada = auditarEFormatarParaFrontEnd(parsed, fieldReq, nasaMetrics);
-    cacheDiagnosticoIa.set(chaveCache, { data: respostaAuditada, ts: Date.now() });
+    setCacheBounded(cacheDiagnosticoIa, chaveCache, { data: respostaAuditada, ts: Date.now() });
     return respostaAuditada;
   } catch (err) {
     console.warn(`⚠️ [FALLBACK DETERMINÍSTICO RÁPIDO ATIVADO]: ${err.message}`);
@@ -1850,16 +1929,20 @@ app.post('/api/analyze-field', async (req, res) => {
     } else if (simulateRisk === 'yellow') {
       nasaBruto = {
         ...nasaBrutoBase,
-        predictedRain: Math.max(18, Math.min(lim.chuvaRedMm - 6, Math.round(nasaBrutoBase.historicalRain * 1.15))),
-        soilMoisture: Math.min(lim.umidadeRedPct - 8, 71),
-        windSpeed2m: Number(((lim.ventoDerivaKmh + 3.5) / 3.6).toFixed(2)),
+        predictedRain: 22,
+        soilMoisture: 66,
+        rootZoneMoisture: 66,
+        windSpeed2m: Number((12 / 3.6).toFixed(2)),
+        pressureTrend: 'ESTAVEL',
       };
     } else if (simulateRisk === 'green') {
       nasaBruto = {
         ...nasaBrutoBase,
-        predictedRain: Math.min(16, Math.max(8, lim.chuvaRedMm - 25)),
+        predictedRain: 8,
         soilMoisture: 54,
-        windSpeed2m: Number((Math.max(3, lim.ventoDerivaKmh - 4) / 3.6).toFixed(2)),
+        rootZoneMoisture: 54,
+        windSpeed2m: Number((6 / 3.6).toFixed(2)),
+        pressureTrend: 'ESTAVEL',
       };
     }
 
@@ -1875,7 +1958,12 @@ app.post('/api/analyze-field', async (req, res) => {
     // 3. Gera análise com Claude IA + Dupla Trava de Confiabilidade + Plano Determinístico da Operação
     const resultadoFrontEnd = await gerarAnaliseComClaude(fieldReq, nasaMetrics);
     const operationPlan = avaliarOperacaoPlanejada(fieldReq, nasaMetrics, fieldReq.regiao);
-    const biophysModel = avaliarModeloBiofisicoProbabilistico(fieldReq, nasaMetrics, fieldReq.regiao);
+    const biophysModel = avaliarModeloBiofisicoProbabilistico(
+      fieldReq,
+      nasaMetrics,
+      fieldReq.regiao,
+      { stateless: Boolean(simulateRisk || fieldReq.climateScenario !== 'current') }
+    );
 
     // 4. Salva no PostgreSQL (JSONB) ou memória sem bloquear a resposta ao Front-end
     salvarAnaliseNoBanco(fieldReq, nasaMetrics, resultadoFrontEnd);
@@ -1975,7 +2063,7 @@ function auditarSms2GContraFisica(textoIaBruto, fieldReq, nasaMetrics) {
   const iaDisseLiberado =
     /\bsim\b|pode pulverizar|pulveriza[cç][aã]o liberada|opera[cç][oõ]es liberadas|pode entrar/i.test(
       texto
-    ) && !/\bn[aã]o\b/i.test(texto);
+    ) && !/\bn[aã]o\s+(?:pode\s+pulverizar|pulverize|opere|entre|liberado)\b/i.test(texto);
   const alucinouNumeroSms = Boolean(contemNumeroAlucinado(texto, nasaMetrics, lim, ventoKmh));
 
   if (!texto || texto.length < 10 || (riscoFisico !== 'green' && iaDisseLiberado) || alucinouNumeroSms) {
@@ -2000,8 +2088,7 @@ function auditarSms2GContraFisica(textoIaBruto, fieldReq, nasaMetrics) {
 }
 
 async function enviarViaSimpleSmsGateway(phone, message) {
-  const gatewayUrl =
-    process.env.SIMPLE_SMS_GATEWAY_URL || 'http://172.17.167.104:8080/send-sms';
+  const gatewayUrl = process.env.SIMPLE_SMS_GATEWAY_URL;
   if (!gatewayUrl || !phone || !message) return false;
   try {
     await axios.post(
@@ -2069,8 +2156,19 @@ async function dispararAlertaSms2G(
     timestamp: new Date().toISOString(),
   };
   historicoSms2G.unshift(registroSms);
+  if (historicoSms2G.length > 100) historicoSms2G.length = 100;
   console.log(`📲 [ALERTA SMS 2G DISPARADO] Para ${fone} (${textoSms.length} chars): "${textoSms}"`);
   return registroSms;
+}
+
+function mascararTelefone(tel) {
+  if (typeof tel !== 'string' || !tel.trim()) return tel;
+  const limpo = tel.trim();
+  if (limpo.length <= 6) return '*'.repeat(limpo.length);
+  const inicio = limpo.slice(0, Math.min(5, limpo.length - 4));
+  const fim = limpo.slice(-4);
+  const meioLen = Math.max(3, limpo.length - inicio.length - fim.length);
+  return `${inicio}${'*'.repeat(meioLen)}${fim}`;
 }
 
 /**
@@ -2079,7 +2177,10 @@ async function dispararAlertaSms2G(
  */
 app.post('/api/sms-responder', async (req, res) => {
   try {
-    if (process.env.TWILIO_VALIDATE_SIGNATURE === 'true' && !validarAssinaturaTwilio(req)) {
+    const deveValidarTwilio =
+      process.env.TWILIO_VALIDATE_SIGNATURE === 'true' ||
+      (process.env.NODE_ENV === 'production' && Boolean(process.env.TWILIO_AUTH_TOKEN));
+    if (deveValidarTwilio && !validarAssinaturaTwilio(req)) {
       return res.status(403).json({ error: 'Assinatura Twilio inválida.' });
     }
     const telefoneRemetente =
@@ -2090,13 +2191,34 @@ app.post('/api/sms-responder', async (req, res) => {
         ? String(req.body?.Body ?? req.body?.mensagem).trim()
         : 'STATUS';
 
-    // Resgata o último talhão analisado pelo produtor (ou usa Campo Mourão como padrão)
-    const ultimoTalhao = memoriaFallbackDB[0] || {
-      crop: 'Soja',
-      currentRotation: 'Soja → Milho Safrinha',
-      areaHectares: 30.1,
-      centroid: INITIAL_CENTER,
-    };
+    // Resgata o último talhão analisado pelo produtor (PostgreSQL ou memória; fallback Campo Mourão)
+    let ultimoTalhao = memoriaFallbackDB[0] || null;
+    if (!ultimoTalhao && dbOnline) {
+      try {
+        const dbRes = await pgPool.query(
+          'SELECT crop, current_rotation, area_hectares, centroid_lat, centroid_lng FROM field_analyses ORDER BY created_at DESC LIMIT 1'
+        );
+        if (dbRes?.rows?.[0]) {
+          const row = dbRes.rows[0];
+          ultimoTalhao = {
+            crop: row.crop,
+            currentRotation: row.current_rotation,
+            areaHectares: row.area_hectares,
+            centroid: { lat: row.centroid_lat, lng: row.centroid_lng },
+          };
+        }
+      } catch {
+        // fallback abaixo
+      }
+    }
+    if (!ultimoTalhao) {
+      ultimoTalhao = {
+        crop: 'Soja',
+        currentRotation: 'Soja → Milho Safrinha',
+        areaHectares: 30.1,
+        centroid: INITIAL_CENTER,
+      };
+    }
 
     const culturaDetectadaNoSms = /\bmilho\b/i.test(perguntaAgricultor)
       ? 'Milho'
@@ -2122,11 +2244,17 @@ app.post('/api/sms-responder', async (req, res) => {
     // Consulta NASA POWER em tempo real (ou permite simular_clima para demonstração na banca)
     let nasaBruto;
     if (req.body?.simular_clima && typeof req.body.simular_clima === 'object') {
+      const sim = req.body.simular_clima;
+      const numOrDefault = (val, def) => {
+        if (val === null || val === undefined || val === '') return def;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : def;
+      };
       nasaBruto = {
-        historicalRain: Number(req.body.simular_clima.historicalRain ?? 51),
-        predictedRain: Number(req.body.simular_clima.predictedRain ?? 27),
-        soilMoisture: Number(req.body.simular_clima.soilMoisture ?? 54),
-        windSpeed2m: Number(req.body.simular_clima.windSpeed2m ?? 4.5),
+        historicalRain: numOrDefault(sim.historicalRain, 51),
+        predictedRain: numOrDefault(sim.predictedRain, 27),
+        soilMoisture: numOrDefault(sim.soilMoisture, 54),
+        windSpeed2m: numOrDefault(sim.windSpeed2m, 4.5),
       };
     } else {
       nasaBruto = await buscarDadosNasaParaFrontEnd(
@@ -2195,6 +2323,7 @@ Responda em NO MÁXIMO 145 CARACTERES começando com "AGROSHIELD: " e dizendo cl
       timestamp: new Date().toISOString(),
     };
     historicoSms2G.unshift(logInteracao);
+    if (historicoSms2G.length > 100) historicoSms2G.length = 100;
 
     const contentType = String(req.headers['content-type'] || '').toLowerCase();
     if (req.query?.format === 'json' || contentType.includes('application/json')) {
@@ -2213,6 +2342,11 @@ Responda em NO MÁXIMO 145 CARACTERES começando com "AGROSHIELD: " e dizendo cl
 
 // Rota de consulta de histórico salvo no PostgreSQL / Memória + Logs de SMS 2G
 app.get('/api/history', async (req, res) => {
+  const sms2gLogsMascarados = historicoSms2G.map((item) => ({
+    ...item,
+    ...(item.de ? { de: mascararTelefone(item.de) } : {}),
+    ...(item.para ? { para: mascararTelefone(item.para) } : {}),
+  }));
   try {
     if (dbOnline) {
       const result = await pgPool.query(
@@ -2221,19 +2355,19 @@ app.get('/api/history', async (req, res) => {
       return res.status(200).json({
         source: 'postgresql_jsonb',
         rows: result.rows,
-        sms_2g_logs: historicoSms2G,
+        sms_2g_logs: sms2gLogsMascarados,
       });
     }
     return res.status(200).json({
       source: 'memory_fallback',
       rows: memoriaFallbackDB,
-      sms_2g_logs: historicoSms2G,
+      sms_2g_logs: sms2gLogsMascarados,
     });
   } catch {
     return res.status(200).json({
       source: 'memory_fallback',
       rows: memoriaFallbackDB,
-      sms_2g_logs: historicoSms2G,
+      sms_2g_logs: sms2gLogsMascarados,
     });
   }
 });
@@ -2294,6 +2428,11 @@ module.exports = {
   calcularDeltaT,
   calcularJanelaHorariaHoje,
   buscarDadosNasaParaFrontEnd,
+  buscarOpenMeteoTempoReal,
+  enviarViaSimpleSmsGateway,
+  setCacheBounded,
+  mascararTelefone,
+  historicoSms2G,
   cacheNasaPorCoordenada,
   cacheDiagnosticoIa,
   CACHE_NASA_TTL_MS,

@@ -6,6 +6,16 @@
 const memoriaTalhoes = new Map();
 const assinaturasTalhoes = new Map();
 
+function setMapBounded(map, key, val, max = 200) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= max) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, val);
+}
+
 function obterChaveTalhao(centroid) {
   if (!centroid || typeof centroid.lat !== 'number' || typeof centroid.lng !== 'number') {
     return 'talhao_padrao';
@@ -22,8 +32,8 @@ function atualizarMemoriaAgricola(fieldReq, nasaMetrics, opcoes = {}) {
   const round2 = (v) => Number(v.toFixed(2));
 
   const rotacao = String(fieldReq.currentRotation || `${fieldReq.crop} → Milho Safrinha`);
-  const temGraminea = /\b(milho|trigo|braqui|aveia|sorgo|cana)\b/i.test(rotacao);
-  const temLeguminosa = /\b(soja|feij|amendoim|crotal)\b/i.test(rotacao);
+  const temGraminea = /\b(milho|trigo|braqui[aá]ria?|aveia|sorgo|cana)\b/i.test(rotacao);
+  const temLeguminosa = /\b(soja|feij[aã]o|amendoim|crotal[aá]ria?)\b/i.test(rotacao);
   const monocultura = !(temGraminea && temLeguminosa) && rotacao.split(/→|->|\/|,/).length < 2;
 
   const rho = { res: 0.72, N: 0.55, C: 0.85, root: 0.65, path: 0.60 };
@@ -73,8 +83,8 @@ function atualizarMemoriaAgricola(fieldReq, nasaMetrics, opcoes = {}) {
   };
 
   if (!opcoes.stateless && fieldReq.centroid) {
-    memoriaTalhoes.set(chave, atualizado);
-    assinaturasTalhoes.set(chave, assinatura);
+    setMapBounded(memoriaTalhoes, chave, atualizado, 200);
+    setMapBounded(assinaturasTalhoes, chave, assinatura, 200);
   }
   return atualizado;
 }
@@ -103,8 +113,13 @@ function avaliarOperacaoPlanejada(fieldReq, nasaMetrics, regiao) {
 
   let precisaoPrevisaoPct = 90;
   let horizonteDescricao = 'Previsão imediata (0–2 dias): NASA + Open-Meteo em tempo real';
-  let chuvaRef = nasaMetrics.predictedRain;
-  let ventoRef = nasaMetrics.ventoKmh ?? Number((nasaMetrics.windSpeed2m * 3.6).toFixed(1));
+  let chuvaRef = Number.isFinite(nasaMetrics.predictedRain) ? nasaMetrics.predictedRain : 0;
+  const ventoCalculado = Number.isFinite(nasaMetrics.ventoKmh)
+    ? nasaMetrics.ventoKmh
+    : Number.isFinite(nasaMetrics.windSpeed2m)
+      ? Number((nasaMetrics.windSpeed2m * 3.6).toFixed(1))
+      : 0;
+  let ventoRef = Number.isFinite(ventoCalculado) ? ventoCalculado : 0;
 
   let ensembleIndisponivelSemana2 = false;
 
@@ -115,8 +130,12 @@ function avaliarOperacaoPlanejada(fieldReq, nasaMetrics, regiao) {
     }
     const prevDia = nasaMetrics.forecastPorData?.[dataAlvoStr];
     if (prevDia) {
-      if (typeof prevDia.chuvaMm === 'number') chuvaRef = prevDia.chuvaMm;
-      if (typeof prevDia.vento2mKmh === 'number') ventoRef = prevDia.vento2mKmh;
+      if (typeof prevDia.chuvaMm === 'number' && Number.isFinite(prevDia.chuvaMm)) {
+        chuvaRef = prevDia.chuvaMm;
+      }
+      if (typeof prevDia.vento2mKmh === 'number' && Number.isFinite(prevDia.vento2mKmh)) {
+        ventoRef = prevDia.vento2mKmh;
+      }
     }
   } else if (diasAteAcao >= 8 && diasAteAcao <= 14) {
     if (!nasaMetrics.ensemble14d) {
@@ -127,7 +146,8 @@ function avaliarOperacaoPlanejada(fieldReq, nasaMetrics, regiao) {
       precisaoPrevisaoPct = nasaMetrics.ensemble14d.confiancaConsensoPct
         ? Math.min(76, Math.max(60, Math.round(nasaMetrics.ensemble14d.confiancaConsensoPct * 0.78)))
         : 66;
-      horizonteDescricao = `2ª semana (${diasAteAcao} dias): Tendência por 31 cenários (Ensemble) + Markov`;
+      const totalMembros = nasaMetrics.ensemble14d?.totalMembros ?? 31;
+      horizonteDescricao = `2ª semana (${diasAteAcao} dias): Tendência por ${totalMembros} cenários (Ensemble) + Markov`;
       chuvaRef = Math.round(nasaMetrics.ensemble14d.chuvaMedianaSemana2Mm / 3);
     }
   } else if (diasAteAcao > 14) {
@@ -415,6 +435,7 @@ function avaliarModeloBiofisicoProbabilistico(fieldReq, nasaMetrics, regiao, opc
 
 module.exports = {
   memoriaTalhoes,
+  assinaturasTalhoes,
   obterChaveTalhao,
   atualizarMemoriaAgricola,
   avaliarOperacaoPlanejada,
