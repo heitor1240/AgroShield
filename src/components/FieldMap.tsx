@@ -71,11 +71,19 @@ function MapBehavior({
   const [zoom, setZoom] = useState(() => map.getZoom());
   const [locating, setLocating] = useState(false);
   const skipNextCenterZoomRef = useRef(false);
+  const lastBoundsSignatureRef = useRef<{
+    focusBounds: boolean;
+    points: Coordinate[];
+  } | null>(null);
   const minZoom = map.getMinZoom();
   const maxZoom = map.getMaxZoom();
 
   useEffect(() => {
-    (window as unknown as { __agroMap?: unknown }).__agroMap = map;
+    const win = window as unknown as { __agroMap?: unknown };
+    win.__agroMap = map;
+    return () => {
+      delete win.__agroMap;
+    };
   }, [map]);
   useEffect(() => {
     if (skipNextCenterZoomRef.current) {
@@ -86,7 +94,31 @@ function MapBehavior({
     setZoom(14);
   }, [map, center]);
   useEffect(() => {
-    if (drawing || points.length < 3) return;
+    if (drawing || points.length < 3) {
+      lastBoundsSignatureRef.current = null;
+      return;
+    }
+    const prev = lastBoundsSignatureRef.current;
+    if (
+      prev &&
+      prev.focusBounds === focusBounds &&
+      prev.points.length === points.length
+    ) {
+      let changedVertices = 0;
+      for (let i = 0; i < points.length; i++) {
+        if (
+          prev.points[i]?.[0] !== points[i]?.[0] ||
+          prev.points[i]?.[1] !== points[i]?.[1]
+        ) {
+          changedVertices += 1;
+        }
+      }
+      if (changedVertices <= 1) {
+        lastBoundsSignatureRef.current = { focusBounds, points };
+        return;
+      }
+    }
+    lastBoundsSignatureRef.current = { focusBounds, points };
     const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
     const mapHeight = map.getSize().y;
     const mobileBottomPadding =
@@ -365,22 +397,25 @@ export default function FieldMap(props: Props) {
       setRadarOn(false);
       return;
     }
+    setError("");
     setRadarOn(true);
     if (radarUrl) return;
     try {
-      const res = await fetch("https://api.rainviewer.com/public/weather-maps.json");
-      if (!res.ok) return;
+      const res = await fetch("https://api.rainviewer.com/public/weather-maps.json", {
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) throw new Error("Radar HTTP error");
       const data = (await res.json()) as {
         host?: string;
         radar?: { past?: Array<{ path?: string }> };
       };
       const past = data?.radar?.past || [];
       const latest = past[past.length - 1]?.path;
-      if (data?.host && latest) {
-        setRadarUrl(`${data.host}${latest}/256/{z}/{x}/{y}/2/1_1.png`);
-      }
+      if (!data?.host || !latest) throw new Error("Radar unavailable");
+      setRadarUrl(`${data.host}${latest}/256/{z}/{x}/{y}/2/1_1.png`);
     } catch {
-      // Radar opcional: ignora falha se estiver offline
+      setRadarOn(false);
+      setError("Não foi possível carregar o radar de chuva agora.");
     }
   }
   async function search(e: React.FormEvent) {
@@ -436,8 +471,15 @@ export default function FieldMap(props: Props) {
           />
         )}
         {props.activeLayer === "rain-heatmap" &&
-          !props.currentWeather &&
-          props.analysis?.rainHeatmapGrid?.map((cell) => {
+          Array.isArray(props.analysis?.rainHeatmapGrid) &&
+          props.analysis.rainHeatmapGrid
+            .filter(
+              (cell) =>
+                Boolean(cell) &&
+                Number.isFinite(cell.lat) &&
+                Number.isFinite(cell.lng),
+            )
+            .map((cell) => {
             const color =
               cell.rain24hMm >= 45
                 ? "#EF4444"
@@ -572,7 +614,10 @@ export default function FieldMap(props: Props) {
         <span className="map-location-name">
           {props.analysis?.regionName
             ? props.analysis.regionName.replace(/\s*\(Brasil\)\s*$/i, "")
-            : "Campo Mourão, PR"}
+            : Math.abs(weatherLat - INITIAL_CENTER[0]) < 0.15 &&
+                Math.abs(weatherLng - INITIAL_CENTER[1]) < 0.15
+              ? "Campo Mourão, PR"
+              : "Monitoramento regional"}
         </span>
         <span className="map-coordinates">
           {Math.abs(weatherLat).toFixed(2)}° {weatherLat <= 0 ? "S" : "N"} ·{" "}
@@ -584,7 +629,14 @@ export default function FieldMap(props: Props) {
           aria-label={
             temperature === null
               ? "Temperatura atual indisponível"
-              : `Temperatura atual em Campo Mourão: ${temperature.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} graus Celsius`
+              : `Temperatura atual em ${
+                  props.analysis?.regionName
+                    ? props.analysis.regionName.replace(/\s*\(Brasil\)\s*$/i, "")
+                    : Math.abs(weatherLat - INITIAL_CENTER[0]) < 0.15 &&
+                        Math.abs(weatherLng - INITIAL_CENTER[1]) < 0.15
+                      ? "Campo Mourão, PR"
+                      : "Monitoramento regional"
+                }: ${temperature.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} graus Celsius`
           }
         >
           <Thermometer size={13} aria-hidden="true" />

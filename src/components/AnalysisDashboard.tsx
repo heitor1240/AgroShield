@@ -114,10 +114,14 @@ export default function AnalysisDashboard({
   const [smsLoading, setSmsLoading] = useState(false);
   const [smsReply, setSmsReply] = useState<Sms2GResponse | null>(null);
   const [showTwiml, setShowTwiml] = useState(false);
+  const [pdfError, setPdfError] = useState("");
   const [selectedStrategy, setSelectedStrategy] = useState("Soja → Milho + Braquiária");
   useEffect(() => {
     setAnalysis(initial);
     setDone([]);
+    setSmsReply(null);
+    setShowTwiml(false);
+    setPdfError("");
   }, [initial]);
   const dailyMaximum =
     currentWeather?.maxTemperatureTodayC === null ||
@@ -175,20 +179,29 @@ export default function AnalysisDashboard({
       : "Campo Mourão, PR";
   const activeLayerView = getFieldLayerView(analysis, activeLayer, currentWeather);
   const isDemo = analysis.source === "demo";
-  const displayedSoilMoisture = isDemo ? 68 : analysis.soilMoisture;
+  const displayedSoilMoisture = analysis.soilMoisture;
   const todayLabel = new Intl.DateTimeFormat("pt-BR", {
     day: "2-digit",
     month: "long",
     year: "numeric",
     timeZone: "America/Sao_Paulo",
   }).format(new Date());
-  const displayedRain = currentWeather?.precipitationTodayMm ?? null;
-  const displayedRainText = currentWeather
-    ? formatNumber(currentWeather.precipitationTodayMm)
-    : "—";
-  const displayedRainLabel = currentWeather
-    ? "Precipitação estimada hoje · Open-Meteo"
-    : "Acumulado de hoje indisponível";
+  const displayedRain =
+    analysis.source === "api"
+      ? analysis.predictedRain
+      : (currentWeather?.precipitationTodayMm ?? null);
+  const displayedRainText =
+    analysis.source === "api"
+      ? formatNumber(analysis.predictedRain)
+      : currentWeather
+        ? formatNumber(currentWeather.precipitationTodayMm)
+        : "—";
+  const displayedRainLabel =
+    analysis.source === "api"
+      ? "Precipitação prevista · API (24h)"
+      : currentWeather
+        ? "Precipitação estimada hoje · Open-Meteo"
+        : "Acumulado de hoje indisponível";
   const weatherWindows = {
     morning: getWeatherWindow(currentWeather, 6, 10),
     afternoon: getWeatherWindow(currentWeather, 11, 16),
@@ -262,8 +275,12 @@ export default function AnalysisDashboard({
   }
 
   function handleExportPdf() {
+    setPdfError("");
     const win = window.open("", "_blank", "width=900,height=720");
-    if (!win) return;
+    if (!win) {
+      setPdfError("Não foi possível abrir a janela de impressão. Libere pop-ups para exportar o PDF.");
+      return;
+    }
     const esc = (v: unknown) =>
       String(v ?? "")
         .replace(/&/g, "&amp;")
@@ -440,6 +457,19 @@ export default function AnalysisDashboard({
           <FileDown size={15} aria-hidden="true" /> Exportar PDF
         </Button>
       </div>
+      {pdfError && (
+        <p className="fallback-notice" role="alert">
+          {pdfError}
+        </p>
+      )}
+      {analysis.alertaDefesaCivil && (
+        <div className="sms-outbound-alert" role="alert" aria-label="Alerta oficial INMET / Defesa Civil">
+          <strong>
+            Alerta Oficial ({analysis.alertaDefesaCivil.fonte}) · {analysis.alertaDefesaCivil.severidade}
+          </strong>
+          <p>{analysis.alertaDefesaCivil.evento}</p>
+        </div>
+      )}
       <section className="operations-panel" aria-label="Janela operacional de hoje">
         <div className="operations-heading">
           <div>
@@ -856,9 +886,12 @@ export default function AnalysisDashboard({
                     data={[
                       { name: "Histórico NASA", normal: analysis.historicalRain },
                       {
-                        name: currentWeather
-                          ? "Acumulado hoje Open-Meteo"
-                          : "Acumulado hoje indisponível",
+                        name:
+                          analysis.source === "api"
+                            ? "Previsto API"
+                            : currentWeather
+                              ? "Acumulado hoje Open-Meteo"
+                              : "Acumulado hoje indisponível",
                         forecast: displayedRain,
                       },
                     ]}
@@ -932,6 +965,11 @@ export default function AnalysisDashboard({
                 </strong>
                 <p style={{ overflowWrap: "anywhere" }}>"{analysis.smsAlert.mensagem.trim()}"</p>
               </div>
+            )}
+            {analysis.risk === "red" && analysis.smsGate && !analysis.smsGate.autorizado && (
+              <p className="fallback-notice" role="status">
+                Disparo automático de SMS 2G não realizado: {analysis.smsGate.motivo}
+              </p>
             )}
             <form
               className="sms-simulator-form"
@@ -1037,6 +1075,7 @@ export default function AnalysisDashboard({
                       <strong>Resposta SMS 2G ({replyChars}/150 caracteres)</strong> · Fonte:{" "}
                       {replyManual} ({replyRegion})
                       {smsReply.enviado_sms_real ? " · SMS real enviado!" : ""}
+                      {smsReply.fallbackOffline ? " · Fallback offline (simulação local)" : ""}
                     </span>
                     {replyTwiml && (
                       <Button
